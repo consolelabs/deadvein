@@ -1,0 +1,411 @@
+namespace deadvein.plain
+
+@derive(Copy)
+pub struct Tone { on: bool, full: bool }
+
+fn Tone.wrap(t: Tone, code: str, s: str) -> str { if t.on { "\x1b[${code}m$s\x1b[0m" } else { s.clone() } }
+pub fn Tone.red(t: Tone, s: str) -> str { t.wrap(if t.full { "38;2;220;31;58" } else { "38;5;160" }, s) }
+pub fn Tone.gray(t: Tone, s: str) -> str { t.wrap(if t.full { "38;2;138;138;138" } else { "38;5;245" }, s) }
+pub fn Tone.bold(t: Tone, s: str) -> str { t.wrap("1", s) }
+
+fn clean(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c < 32 || (c >= 127 && c < 160) { out.push("?") } else { out.push_char(c) } }
+    out
+}
+
+pub fn pad(s: str, n: u64) -> str {
+    let out = clip(s, n)
+    for _ in deadvein.grid.cells(out)..std.num.max(n, deadvein.grid.cells(out)) { out.push(" ") }
+    out
+}
+
+pub fn before(s: str, n: u64) -> str {
+    let out = ""
+    for _ in deadvein.grid.cells(s)..std.num.max(n, deadvein.grid.cells(s)) { out.push(" ") }
+    out.push(s)
+    out
+}
+
+pub fn clip(raw: str, n: u64) -> str {
+    let s = clean(raw)
+    if deadvein.grid.cells(s) <= n { return s }
+    let out = ""
+    let k: u64 = 0
+    for c in s.chars() {
+        if k + deadvein.grid.wide(c) + 1 > n { break }
+        k += deadvein.grid.wide(c)
+        out.push_char(c)
+    }
+    "$out…"
+}
+
+@derive(std.Json)
+struct NowServer { app: str, path: str, server: str, address: str, port: u64, protocol: str, country: str, connections: u64, out_per_second: u64, in_per_second: u64, state: str, rule: str }
+
+@derive(std.Json)
+struct LogLine { time: i64, event: str, app: str, server: str, country: str, times: u64, detail: str }
+
+@derive(std.Json)
+struct PastLine { app: str, server: str, country: str, sent: u64, received: u64 }
+
+fn state_word(f: deadvein.book.Fate) -> str {
+    match f {
+        .Free => "open",
+        .Kept => "allowed",
+        .Cut => "denied",
+        .Listed => "listed",
+        .Ask => "asks",
+    }
+}
+
+fn gather(mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, samples: u64) -> bool needs { deadvein.mac.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let feed = deadvein.tool.nobody()
+    deadvein.engine.start_feed(e.s, mut feed)
+    let end = std.perf.now_ns() + 12000000000
+    let got: u64 = 0
+    if e.s.demo {
+        for _ in 0u64..40u64 { e.turn_demo(desk) }
+        got = samples
+    }
+    while got < samples && std.perf.now_ns() < end && !e.feed_over {
+        if e.poll(mut feed, desk) { got += 1 }
+        e.sync(desk)
+        let _ = deadvein.mac.Sys.usleep(20000)
+    }
+    if !e.s.demo && got >= samples {
+        let wait = std.perf.now_ns() + 700000000
+        while std.perf.now_ns() < wait {
+            e.sync(desk)
+            let _ = deadvein.mac.Sys.usleep(20000)
+        }
+    }
+    deadvein.tool.done(move feed)
+    got >= samples
+}
+
+fn server_text(e: deadvein.engine.Engine, s: deadvein.book.Server) -> str {
+    let (name, _) = if s.name.is_empty() && s.addr != deadvein.ip.four(0) { e.names.of("", s.addr) } else { (s.name.clone(), s.how) }
+    if name.is_empty() { s.key.clone() } else { name }
+}
+
+fn now_rows(e: deadvein.engine.Engine) -> Vec<NowServer> {
+    let out: Vec<NowServer> = []
+    for a in e.book.apps {
+        for s in a.servers {
+            if s.open == 0 { continue }
+            out.push(NowServer { app: a.name.clone(), path: a.path.clone(), server: server_text(e, s), address: if s.addr == deadvein.ip.four(0) { "" } else { deadvein.ip.show(s.addr) }, port: s.port, protocol: if s.tcp { "tcp" } else { "udp" }, country: deadvein.rows.place_name(e.atlas, s), connections: s.open, out_per_second: s.out_rate, in_per_second: s.in_rate, state: state_word(s.doom.fate), rule: e.reason(s.doom) })
+        }
+    }
+    out.sort_by { x, y => if x.app == y.app { (y.out_per_second + y.in_per_second).cmp(x.out_per_second + x.in_per_second) } else { deadvein.rules.lower(x.app).cmp(deadvein.rules.lower(y.app)) } }
+    out
+}
+
+pub fn now(s: deadvein.engine.Setup, t: Tone, json: bool, wide: u64) -> u8 needs { deadvein.mac.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let desk: std.sync.Mutex<deadvein.engine.Desk> = std.sync.Mutex.new(deadvein.engine.Desk.new())
+    defer { let _ = std.sync.Mutex.into_inner(move desk) }
+    let stop: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let _ = std.tasks.for_n_bounded(5, 5) { i =>
+        if i > 0 {
+            deadvein.engine.lookups(desk, stop)
+            return 0
+        }
+        let e = deadvein.engine.open(s)
+        let ok = gather(mut e, desk, 3)
+        stop.store(1, .Relaxed)
+        deadvein.mac.Sys.leave(if ok { show_now(e, t, json, wide) } else {
+            deadvein.kit.complain("macOS didn't say what is connected (nettop gave no answer).")
+            1
+        })
+        0u64
+    }
+    0
+}
+
+fn show_now(e: deadvein.engine.Engine, t: Tone, json: bool, wide: u64) -> i32 needs { std.sys.Stdio } {
+    let all = now_rows(e)
+    if json {
+        deadvein.kit.say("${std.json.encode(all)}\n")
+        return 0
+    }
+    if all.len() == 0 {
+        deadvein.kit.say("nothing is talking.\n")
+        return 0
+    }
+    let was = ""
+    let room = std.num.clamp(wide.to_i64() - 56, 20, 60).to_u64()
+    for r in all {
+        if r.app != was {
+            if !was.is_empty() { deadvein.kit.say("\n") }
+            was = r.app.clone()
+            deadvein.kit.say("${t.bold(clean(r.app))}\n")
+        }
+        let bad = r.state == "denied" || r.state == "listed"
+        let name = pad(r.server, room)
+        let line = "  ${if bad { t.red(name) } else { name }}  ${before(deadvein.rows.rate(r.out_per_second), 10)} ${t.gray("out")}  ${before(deadvein.rows.rate(r.in_per_second), 10)} ${t.gray("in")}"
+        if !r.country.is_empty() { line.push("  ${t.gray(clip(r.country, 20))}") }
+        if bad { line.push("  ${t.red("denied")}") }
+        deadvein.kit.say("$line\n")
+    }
+    0
+}
+
+pub fn rule(s: deadvein.engine.Setup, t: Tone, words: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    match deadvein.rules.read(words, deadvein.disk.now()) {
+        .Bad { why } => {
+            deadvein.kit.complain("$why.")
+            2
+        }
+        .Good { rule: r } => {
+            let path = "${deadvein.disk.settings(s.home)}/rules"
+            let shelf = deadvein.rules.load(deadvein.disk.text(path), deadvein.disk.now())
+            let own = r.clone()
+            own.profile = s.profile.clone()
+            let _ = shelf.add(own)
+            if !deadvein.disk.write(path, shelf.text()) {
+                deadvein.kit.complain("couldn't write $path.")
+                return 1
+            }
+            deadvein.kit.say("${t.bold(own.line())}\n")
+            if own.verb == deadvein.rules.Verb.Deny { deadvein.kit.say("${t.gray("works while deadvein runs and is blocking. start it with: deadvein guard")}\n") }
+            0
+        }
+    }
+}
+
+pub fn rules(s: deadvein.engine.Setup, t: Tone, words: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let path = "${deadvein.disk.settings(s.home)}/rules"
+    let shelf = deadvein.rules.load(deadvein.disk.text(path), deadvein.disk.now())
+    if words.len() > 0 {
+        let n = if words.len() == 2 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+        if !(words[0] == "rm" || words[0] == "on" || words[0] == "off") || n == 0 {
+            deadvein.kit.complain("say deadvein rules rm 3, deadvein rules off 3 or deadvein rules on 3.")
+            return 2
+        }
+        if n > shelf.rules.len() {
+            deadvein.kit.complain("there is no rule $n.")
+            return 1
+        }
+        let id = shelf.rules[n - 1].id
+        let line = shelf.rules[n - 1].line()
+        if words[0] == "rm" { let _ = shelf.remove(id) } else { shelf.rules[n - 1].on = words[0] == "on" }
+        if !deadvein.disk.write(path, shelf.text()) {
+            deadvein.kit.complain("couldn't write $path.")
+            return 1
+        }
+        deadvein.kit.say("${if words[0] == "rm" { "removed" } else { "turned ${words[0]}" }} $line\n")
+        return 0
+    }
+    for w in shelf.wrong { deadvein.kit.complain("rules file, $w") }
+    if shelf.rules.len() == 0 {
+        deadvein.kit.say("no rules yet. try: deadvein deny Slack '*.sentry.io'\n")
+        return 0
+    }
+    for i in 0..shelf.rules.len() {
+        let r = shelf.rules[i]
+        let line = clean(r.line().replace(" until=${r.until}", ""))
+        let left = r.until - deadvein.disk.now()
+        let ends = if r.until == 0 { "" } else if left > 172800 { "  for ${left / 86400} more days" } else if left > 7200 { "  for ${left / 3600} more hours" } else { "  for ${std.num.max(left / 60, 1)} more min" }
+        deadvein.kit.say("${t.gray(before("${i + 1}", 3))}  ${if !r.on { t.gray(line) } else if r.verb == deadvein.rules.Verb.Deny { t.red(line) } else { line }}${t.gray(ends)}${if r.profile.is_empty() { "" } else { t.gray("  only in ${r.profile}") }}\n")
+    }
+    0
+}
+
+pub fn lists(s: deadvein.engine.Setup, t: Tone, words: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let all = deadvein.lists.listed(s.home)
+    let word = if words.len() > 0 { words[0].clone() } else { "" }
+    if word.is_empty() {
+        for k in deadvein.lists.known() {
+            let mine = false
+            for x in all { if x.0 == k.name { mine = true } }
+            if !mine { all.push((k.name.clone(), k.url.clone(), false)) }
+        }
+        for x in all {
+            let b = deadvein.lists.load(s.home, x.0, x.1, x.2)
+            let about = x.1.clone()
+            for k in deadvein.lists.known() { if k.name == x.0 { about = k.about.clone() } }
+            deadvein.kit.say("${if x.2 { t.red("on ") } else { t.gray("off") }}  ${pad(x.0, 18)}  ${before(if b.at > 0 { deadvein.rows.grouped(b.count()) } else { "" }, 8)}  ${t.gray(clean(about))}\n")
+        }
+        return 0
+    }
+    if word == "add" && words.len() >= 2 {
+        let name = words[1].clone()
+        let url = ""
+        for k in deadvein.lists.known() { if k.name == name { url = k.url.clone() } }
+        if url.is_empty() {
+            url = name.clone()
+            name = if words.len() > 2 { words[2].clone() } else { deadvein.lists.name_for(url) }
+        }
+        if !url.starts_with("https://") {
+            deadvein.kit.complain("a list is steven-black, peter-lowe, spamhaus-drop or an https:// address.")
+            return 2
+        }
+        if !deadvein.lists.good_name(name) {
+            deadvein.kit.complain("a list name uses a-z, 0-9 and dashes.")
+            return 2
+        }
+        let why = deadvein.lists.fetch(s.home, name, url)
+        if !why.is_empty() {
+            deadvein.kit.complain("$name, $why.")
+            return 1
+        }
+        let keep: Vec<(str, str, bool)> = []
+        for x in all { if x.0 != name { keep.push(x.clone()) } }
+        keep.push((name.clone(), url.clone(), true))
+        if !deadvein.lists.save(s.home, keep) {
+            deadvein.kit.complain("couldn't save the lists.")
+            return 1
+        }
+        deadvein.kit.say("$name is on, ${deadvein.rows.grouped(deadvein.lists.load(s.home, name, url, true).count())} servers\n")
+        return 0
+    }
+    if word == "rm" && words.len() == 2 {
+        let keep: Vec<(str, str, bool)> = []
+        for x in all { if x.0 != words[1] { keep.push(x.clone()) } }
+        if keep.len() == all.len() {
+            deadvein.kit.complain("there is no list called ${words[1]}.")
+            return 1
+        }
+        let _ = deadvein.lists.save(s.home, keep)
+        deadvein.kit.say("removed ${words[1]}\n")
+        return 0
+    }
+    if word == "update" && words.len() == 1 {
+        let bad = false
+        for x in all {
+            let why = deadvein.lists.fetch(s.home, x.0, x.1)
+            if why.is_empty() { deadvein.kit.say("${pad(x.0, 18)}  ${deadvein.rows.grouped(deadvein.lists.load(s.home, x.0, x.1, true).count())} servers\n") } else {
+                deadvein.kit.complain("${x.0}, $why.")
+                bad = true
+            }
+        }
+        if all.len() == 0 { deadvein.kit.say("no lists yet. try: deadvein lists add steven-black\n") }
+        return if bad { 1 } else { 0 }
+    }
+    deadvein.kit.complain("say deadvein lists, deadvein lists add NAME, deadvein lists rm NAME or deadvein lists update.")
+    2
+}
+
+pub fn history(s: deadvein.engine.Setup, t: Tone, json: bool, days: u64, wide: u64) -> u8 needs { deadvein.mac.Sys, std.sys.Stdio, std.sys.Fs } {
+    let all = if s.demo { deadvein.demo.past() } else { deadvein.history.read(s.home, days) }
+    if json {
+        let out: Vec<PastLine> = []
+        for x in all { out.push(PastLine { app: x.app.clone(), server: x.server.clone(), country: x.place.clone(), sent: x.out, received: x.coming }) }
+        deadvein.kit.say("${std.json.encode(out)}\n")
+        return 0
+    }
+    if all.len() == 0 {
+        deadvein.kit.say("no history yet. deadvein keeps totals while it runs.\n")
+        return 0
+    }
+    let apps: Vec<deadvein.history.Tally> = []
+    for x in all {
+        let k = apps.len()
+        for i in 0..apps.len() { if apps[i].app == x.app { k = i } }
+        if k == apps.len() { apps.push(deadvein.history.Tally { app: x.app.clone(), server: "", place: "", out: 0, coming: 0 }) }
+        apps[k].out += x.out
+        apps[k].coming += x.coming
+    }
+    apps.sort_by { a, b => if a.out == b.out { a.app.cmp(b.app) } else { b.out.cmp(a.out) } }
+    let most = std.num.max(apps[0].out, 1)
+    let bar = std.num.clamp(wide.to_i64() - 60, 10, 40).to_u64()
+    deadvein.kit.say("${t.gray("${pad("app", 24)}  ${pad("sent", bar + 10)}  received")}\n")
+    for i in 0..std.num.min(apps.len(), 20) {
+        let a = apps[i]
+        let n = if a.out == 0 { 0 } else { std.num.max(a.out * bar / most, 1) }
+        let line = ""
+        for k in 0..bar { line.push(if k < n { "▄" } else { " " }) }
+        deadvein.kit.say("${pad(a.app, 24)}  ${t.red(line)} ${before(deadvein.rows.size(a.out), 8)}   ${t.gray(before(deadvein.rows.size(a.coming), 7))}\n")
+    }
+    if apps.len() > 20 { deadvein.kit.say("${t.gray("${apps.len() - 20} more. see all of them with --json")}\n") }
+    0
+}
+
+fn print_events(mut e: deadvein.engine.Engine, t: Tone, json: bool, mut from: u64) needs { deadvein.mac.Sys, std.sys.Stdio } {
+    while from < e.log.len() {
+        let v = e.log[from]
+        from += 1
+        let word = if v.kind == deadvein.engine.Kind.New { "new" } else if v.kind == deadvein.engine.Kind.Cut { "cut" } else if v.kind == deadvein.engine.Kind.Leak { "leaks" } else { "note" }
+        if json {
+            deadvein.kit.say("${std.json.encode(LogLine { time: v.at, event: word, app: v.app.clone(), server: v.server.clone(), country: v.place.clone(), times: v.times, detail: v.why.clone() })}\n")
+            continue
+        }
+        let at = t.gray(deadvein.mac.clock(v.at))
+        if v.kind == deadvein.engine.Kind.Say {
+            deadvein.kit.say("$at  ${clean(v.why)}\n")
+            continue
+        }
+        let mark = pad(word, 5)
+        deadvein.kit.say("$at  ${if v.kind == deadvein.engine.Kind.New { t.gray(mark) } else { t.red(mark) }}  ${clean(v.app)} ${t.gray("to")} ${clean(v.server)}  ${t.gray(clean(std.text.join([v.place.clone(), v.why.clone()], "  ").trim()))}\n")
+    }
+}
+
+fn follow(s: deadvein.engine.Setup, t: Tone, json: bool, guard: bool, ours: bool, desk: std.sync.Mutex<deadvein.engine.Desk>) needs { deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let e = deadvein.engine.open(s)
+    let feed = deadvein.tool.nobody()
+    deadvein.engine.start_feed(s, mut feed)
+    let from: u64 = 0
+    let last: u64 = 0
+    if guard {
+        desk.with { mut d =>
+            d.ask_open = true
+            d.forget = ours
+        }
+    }
+    loop {
+        let _ = e.poll(mut feed, desk)
+        e.sync(desk)
+        e.hunt(desk)
+        let now = std.perf.now_ns()
+        if now - last > 1000000000 {
+            last = now
+            e.reload()
+            if e.feed_over { e.restart_feed(mut feed) }
+        }
+        if e.log.len() < from { from = 0 }
+        print_events(mut e, t, json, mut from)
+        if guard && e.gate == deadvein.engine.Gate.Failed { break }
+        let _ = deadvein.mac.Sys.usleep(if guard { 40000 } else { 100000 })
+    }
+    deadvein.tool.done(move feed)
+}
+
+pub fn log(s: deadvein.engine.Setup, t: Tone, json: bool, guard: bool) -> u8 needs { deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let ours = false
+    if guard {
+        let tools = deadvein.gate.tools(s.home, s.real)
+        if deadvein.tool.run([tools.sudo.clone(), "-n", "/usr/bin/true"], 10).code != 0 {
+            if deadvein.tool.attach([tools.sudo.clone(), "-v", "-p", "password: "]) != 0 {
+                deadvein.kit.complain("blocking needs your Mac password.")
+                return 1
+            }
+            ours = true
+        }
+        if !json { deadvein.kit.say("${t.gray("every cut is lifted when you press ctrl-c.")}\n") }
+    }
+    let desk: std.sync.Mutex<deadvein.engine.Desk> = std.sync.Mutex.new(deadvein.engine.Desk.new())
+    defer { let _ = std.sync.Mutex.into_inner(move desk) }
+    let stop: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let _ = std.tasks.for_n_bounded(5, 5) { i =>
+        if i == 0 {
+            follow(s, t, json, guard, ours, desk)
+            deadvein.mac.Sys.leave(1)
+        } else if i == 1 { deadvein.engine.keeper(s, desk, stop) } else if i == 2 { deadvein.engine.errands(s, desk, stop) } else { deadvein.engine.lookups(desk, stop) }
+        0u64
+    }
+    0
+}
+
+pub fn lift(s: deadvein.engine.Setup) -> u8 needs { std.sys.Stdio, std.sys.Process } {
+    let t = deadvein.gate.tools(s.home, s.real)
+    if deadvein.tool.run([t.sudo.clone(), "-n", "/usr/bin/true"], 10).code != 0 && deadvein.tool.attach([t.sudo.clone(), "-v", "-p", "password: "]) != 0 {
+        deadvein.kit.complain("lifting cuts needs your Mac password.")
+        return 1
+    }
+    if !deadvein.gate.lift(t) {
+        deadvein.kit.complain("macOS refused. a restart lifts every cut too.")
+        return 1
+    }
+    deadvein.kit.say("every cut is lifted.\n")
+    0
+}

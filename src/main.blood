@@ -1,0 +1,121 @@
+namespace deadvein
+
+pub const VERSION: str = "0.1.0"
+
+const HELP: str = "deadvein shows where your Mac bleeds, and stops it.
+
+  deadvein                  watch every app and server, live
+  deadvein now              print what is connected right now
+  deadvein log              print new connections as they happen
+  deadvein history          print what each app sent and received
+
+  deadvein deny APP SERVER  write a rule
+  deadvein allow APP SERVER
+  deadvein ask APP SERVER
+  deadvein rules            list your rules, with numbers
+  deadvein rules off 3      turn rule 3 off. also on and rm
+  deadvein lists            list your blocklists
+  deadvein lists add NAME   turn one on. also rm and update
+
+  deadvein guard            block without the screen, until ctrl-c
+  deadvein open             lift every cut
+
+a server is a name, *.name for a name and everything below it, an address,
+a range like 10.0.0.0/8, local, or * for anywhere. add :443 for a port, and
+tcp, udp, in, out or for=2h after it. an app is a name, a path, or *.
+
+  --profile NAME    use the rules under [NAME] too
+  --no-lookup       don't look up names for addresses
+  --days N          how far back history goes, 7 by default
+  --json            for now, log, guard and history
+  --still           no animation
+  --demo            made-up traffic, nothing real is read or blocked
+  --version
+"
+
+struct Options { words: Vec<str>, json: bool = false, still: bool = false, demo: bool = false, lookup: bool = true, profile: str = "", days: u64 = 7, help: bool = false, version: bool = false, wrong: str = "" }
+
+pub fn parse(all: Vec<str>) -> Options {
+    let o = Options { words: [] }
+    let i: u64 = 0
+    while i < all.len() {
+        let x = all[i].clone()
+        i += 1
+        if x == "--json" { o.json = true } else if x == "--still" { o.still = true } else if x == "--demo" { o.demo = true } else if x == "--no-lookup" { o.lookup = false } else if x == "--help" || x == "-h" || (x == "help" && o.words.len() == 0) { o.help = true } else if x == "--version" || x == "-v" { o.version = true } else if x == "--profile" || x == "--days" {
+            if i >= all.len() {
+                o.wrong = "$x needs a value"
+                return o
+            }
+            if x == "--profile" { o.profile = all[i].clone() } else {
+                o.days = std.num.parse_u64(all[i]) ?? 0
+                if o.days == 0 || o.days > 3650 { o.wrong = "--days needs a number from 1 to 3650" }
+            }
+            i += 1
+        } else if x.starts_with("--") { o.wrong = "there is no $x" } else { o.words.push(x) }
+    }
+    if o.words.len() == 0 { return o }
+    let w = o.words[0].clone()
+    let known: Vec<str> = ["now", "log", "history", "deny", "allow", "ask", "rules", "lists", "guard", "open"]
+    if !known.contains(w) { o.wrong = "there is no $w" }
+    if o.words.len() > 1 && (w == "now" || w == "log" || w == "history" || w == "guard" || w == "open") { o.wrong = "$w takes no ${o.words[1]}" }
+    o
+}
+
+fn colors() -> deadvein.grid.Colors needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("NO_COLOR").is_some() || (std.sys.Env.var("TERM") ?? "") == "dumb" { return .None }
+    let c = std.sys.Env.var("COLORTERM") ?? ""
+    if c == "truecolor" || c == "24bit" { .Full } else { .Few }
+}
+
+fn start(o: Options) -> u8 needs { deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let own = deadvein.mac.home_of_user()
+    let home = std.sys.Env.var_non_empty("HOME") ?? own.clone()
+    while home.len() > 1 && home.ends_with("/") { home = home[0..home.len() - 1].clone() }
+    if home.is_empty() || !home.starts_with("/") {
+        deadvein.kit.complain("couldn't find your home folder.")
+        return 1
+    }
+    let s = deadvein.engine.Setup { home: home.clone(), real: home == own, demo: o.demo, lookup: o.lookup, profile: o.profile.clone() }
+    let screen = deadvein.mac.Sys.isatty(1) == 1
+    let ink = colors()
+    let t = deadvein.plain.Tone { on: screen && ink != deadvein.grid.Colors.None, full: ink == deadvein.grid.Colors.Full }
+    let wide = if screen { deadvein.term.size().cols } else { 110 }
+    if o.words.len() == 0 {
+        if !screen || deadvein.mac.Sys.isatty(0) != 1 {
+            if o.json { return deadvein.plain.now(s, t, true, wide) }
+            deadvein.kit.complain("the live view needs a terminal. try deadvein now or deadvein log.")
+            return 2
+        }
+        deadvein.watch.run(s, deadvein.grid.Theme { colors: ink, ground: .Dark }, o.still)
+        return 0
+    }
+    let w = o.words[0].clone()
+    let rest = o.words.slice(1, o.words.len())
+    if w == "now" { return deadvein.plain.now(s, t, o.json, wide) }
+    if w == "log" { return deadvein.plain.log(s, t, o.json, false) }
+    if w == "guard" { return deadvein.plain.log(s, t, o.json, true) }
+    if w == "history" { return deadvein.plain.history(s, t, o.json, o.days, wide) }
+    if w == "rules" { return deadvein.plain.rules(s, t, rest) }
+    if w == "lists" { return deadvein.plain.lists(s, t, rest) }
+    if w == "open" { return deadvein.plain.lift(s) }
+    deadvein.plain.rule(s, t, o.words)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, deadvein.mac.Sys, deadvein.sockets.Proc, std.tasks.PoolTasks } {
+        let o = parse(std.os.args())
+        if o.help {
+            deadvein.kit.say(HELP)
+            return 0
+        }
+        if o.version {
+            deadvein.kit.say("deadvein $VERSION\n")
+            return 0
+        }
+        if !o.wrong.is_empty() {
+            deadvein.kit.complain("${o.wrong}. try deadvein --help.")
+            return 2
+        }
+        start(o)
+    }
+}

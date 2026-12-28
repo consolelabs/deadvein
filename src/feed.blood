@@ -1,0 +1,95 @@
+namespace deadvein.feed
+
+@derive(Copy)
+pub struct Flow { tcp: bool, near: u64, far: deadvein.ip.Addr, port: u64, linked: bool, listening: bool, looped: bool, coming: u64, out: u64, rtt: f64 }
+
+pub struct Open { pid: u32, name: str, key: str, flow: Flow }
+
+pub enum Row { Head, Owner { pid: u32, name: str }, Link { key: str, flow: Flow }, Junk }
+
+fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+fn split_port(s: str, mark: u8) -> (str, u64, bool) {
+    let b: [u8] = std.bytes.of_str(s)
+    let at = b.len()
+    while at > 0 && b[at - 1] != mark { at -= 1 }
+    if at == 0 { return ("", 0, false) }
+    let tail = s[at..s.len()].clone()
+    (s[0..at - 1].clone(), std.num.min(number(tail), 65535), tail != "*")
+}
+
+fn joined(part: Vec<str>, count: u64) -> str {
+    let out = part[0].clone()
+    for i in 1..count {
+        out.push(",")
+        out.push(part[i])
+    }
+    out
+}
+
+pub fn read(line: str) -> Row {
+    let part = line.split(",")
+    let n = part.len()
+    if n < 7 { return .Junk }
+    if part[n - 6] == "interface" { return .Head }
+    let label = joined(part, n - 6)
+    let arrow = label.find("<->") ?? label.len()
+    let space = label.find(" ") ?? label.len()
+    let kind = label[0..space].clone()
+    if arrow == label.len() || !(kind == "tcp4" || kind == "tcp6" || kind == "udp4" || kind == "udp6") {
+        let (name, pid, ok) = split_port(label, '.')
+        let whole = label[name.len()..label.len()].clone()
+        let raw = std.num.parse_u64(if whole.is_empty() { "" } else { whole[1..whole.len()].clone() }) ?? 0
+        if !ok || raw == 0 || raw > 4000000000 || pid == 70000 { return .Junk }
+        return .Owner { pid: raw.to_u32(), name }
+    }
+    let mark: u8 = if kind.ends_with("6") { '.' } else { ':' }
+    let (_, near, _) = split_port(label[space + 1..arrow].clone(), mark)
+    let (host, port, some) = split_port(label[arrow + 3..label.len()].clone(), mark)
+    let far = deadvein.ip.parse(host)
+    let linked = some && far.is_some()
+    let to = far ?? deadvein.ip.four(0)
+    let rtt = std.num.parse_f64(part[n - 2].split(" ")[0]) ?? 0.0
+    .Link { key: label, flow: Flow { tcp: kind.starts_with("tcp"), near, far: to, port, linked, listening: part[n - 5] == "Listen", looped: part[n - 6].starts_with("lo") || (linked && deadvein.ip.reach(to) == deadvein.ip.Reach.Own), coming: number(part[n - 4]), out: number(part[n - 3]), rtt } }
+}
+
+pub struct Reader { rest: str, pid: u32, name: str, open: Vec<Open>, any: bool, live: bool }
+
+pub fn Reader.new() -> Reader { Reader { rest: "", pid: 0, name: "", open: [], any: false, live: false } }
+
+pub fn Reader.take(mut r: Reader, text: str) -> Vec<Vec<Open>> {
+    let full: Vec<Vec<Open>> = []
+    r.rest.push(text)
+    let all = std.mem.replace(mut r.rest, "")
+    let lines = all.split("\n")
+    for i in 0..lines.len() {
+        if i + 1 == lines.len() {
+            r.rest = lines[i].clone()
+            break
+        }
+        match read(lines[i]) {
+            .Head => {
+                if r.any { full.push(std.mem.take(mut r.open)) }
+                r.any = false
+                r.live = true
+            }
+            .Owner { pid, name } => {
+                r.pid = pid
+                r.name = name.clone()
+                r.any = true
+            }
+            .Link { key, flow } => {
+                r.open.push(Open { pid: r.pid, name: r.name.clone(), key: "${r.pid} $key", flow })
+                r.any = true
+            }
+            .Junk => (),
+        }
+    }
+    full
+}
+
+pub fn Reader.settle(mut r: Reader) -> Option<Vec<Open>> {
+    if !r.any || !r.rest.is_empty() { return .None }
+    r.any = false
+    .Some(std.mem.take(mut r.open))
+}

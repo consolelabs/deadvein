@@ -1,0 +1,185 @@
+namespace deadvein.vein
+
+const PI: f64 = 3.141592653589793
+const WALL: f64 = 0.66
+const INNER: f64 = 0.60
+
+@derive(Copy)
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+@derive(Copy)
+struct Disc { at: Vec3, face: Vec3 }
+
+@derive(Copy)
+struct Lump { at: Vec3, r: f64 }
+
+@derive(Copy)
+pub struct Flow { before: f64 = 0.0, after: f64 = 0.0, cut_at: f64 = 0.0, clot: f64 = 0.0 }
+
+fn dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn unit(a: Vec3) -> Vec3 {
+    let n = dot(a, a).sqrt()
+    Vec3 { x: a.x / n, y: a.y / n, z: a.z / n }
+}
+
+fn chance(n: f64) -> f64 {
+    let s = (n * 127.1 + 3.7).sin() * 43758.5453
+    s - s.floor()
+}
+
+fn along(o: Vec3, d: Vec3, s: f64) -> Vec3 { Vec3 { x: o.x + d.x * s, y: o.y + d.y * s, z: o.z + d.z * s } }
+
+const STEP: f64 = 0.40
+const REACH: f64 = 3.1
+const THICK: f64 = 2.9
+const WIDE: f64 = 0.25
+
+fn discs(f: Flow, side: bool, mut out: Vec<Disc>) {
+    let run = if side { f.after } else { f.before }
+    let first = ((0.0 - REACH - run) / STEP).floor()
+    for i in 0u64..18u64 {
+        let k = first + i.to_f64()
+        let x = k * STEP + run
+        if x > REACH { continue }
+        if f.clot > 0.0 {
+            if side && (x < 0.30 || k * STEP + f.cut_at < 0.30) { continue }
+            if !side && x > -0.22 { continue }
+        } else if side { continue }
+        let a = chance(k) * 2.0 * PI
+        let r = 0.10 + 0.24 * chance(k + 0.5)
+        let spin = run * (0.6 + chance(k + 0.2)) + chance(k + 0.7) * 6.0
+        let lean = 0.5 + 0.9 * chance(k + 0.9)
+        out.push(Disc { at: Vec3 { x, y: a.sin() * r - 0.13, z: a.cos() * r - 0.06 }, face: unit(Vec3 { x: spin.sin() * lean, y: 0.75, z: spin.cos() * lean + 0.35 }) })
+    }
+}
+
+fn lumps(clot_size: f64) -> Vec<Lump> {
+    let out: Vec<Lump> = []
+    if clot_size <= 0.0 { return out }
+    for i in 0u64..15u64 {
+        let k = i.to_f64()
+        let a = k * 2.4
+        let r = 0.40 * ((k + 0.5) / 15.0).sqrt()
+        let grow = std.num.clamp(clot_size * 1.7 - chance(k + 20.0) * 0.7, 0.0, 1.0)
+        if grow <= 0.0 { continue }
+        out.push(Lump { at: Vec3 { x: (chance(k + 9.0) - 0.5) * 0.42, y: a.sin() * r, z: a.cos() * r }, r: (0.15 + 0.10 * chance(k + 4.0)) * grow })
+    }
+    out
+}
+
+fn wall(o: Vec3, d: Vec3, r: f64) -> Option<(f64, f64)> {
+    let a = d.y * d.y + d.z * d.z
+    let b = o.y * d.y + o.z * d.z
+    let c = o.y * o.y + o.z * o.z - r * r
+    let q = b * b - a * c
+    if q < 0.0 || a < 0.000001 { return .None }
+    let s = q.sqrt()
+    .Some(((0.0 - b - s) / a, (0.0 - b + s) / a))
+}
+
+fn slit(p: Vec3) -> f64 {
+    let a = (p.y - 0.06).atan2(p.z)
+    a.abs() - 0.86 - 0.05 * (p.x * 3.1).sin()
+}
+
+const KEY: Vec3 = Vec3 { x: -0.46, y: 0.66, z: 0.594 }
+
+pub fn draw(mut c: deadvein.dots.Dots, f: Flow, t: f64) {
+    let cells: Vec<Disc> = []
+    discs(f, false, mut cells)
+    if f.clot > 0.0 { discs(f, true, mut cells) }
+    let plug = lumps(f.clot)
+    let w = c.w.to_f64()
+    let h = c.h.to_f64()
+    let scale = std.num.min(h / 1.62, w / 3.2)
+    let yaw = 0.42 + 0.05 * (t * 0.5).sin()
+    let tip = 0.16 + 0.03 * (t * 0.37).sin()
+    let cy = yaw.cos()
+    let sy = yaw.sin()
+    let ct = tip.cos()
+    let st = tip.sin()
+    let beat = 1.0 + 0.018 * (t * 5.2).sin() * (1.0 - f.clot)
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let u = (x.to_f64() + 0.5 - w / 2.0) / scale
+            let v = (h / 2.0 - y.to_f64() - 0.5) / scale
+            let d0 = unit(Vec3 { x: u, y: v, z: -4.6 })
+            let d1 = Vec3 { x: d0.x, y: d0.y * ct + d0.z * st, z: d0.z * ct - d0.y * st }
+            let d = Vec3 { x: d1.x * cy + d1.z * sy, y: d1.y, z: d1.z * cy - d1.x * sy }
+            let o1 = Vec3 { x: 0.0, y: 4.6 * st, z: 4.6 * ct }
+            let o = Vec3 { x: o1.z * sy, y: o1.y, z: o1.z * cy }
+            let near: f64 = 99.0
+            let tone: f64 = 0.0
+            let kind = deadvein.dots.BONE
+            if wall(o, d, WALL * beat) is .Some(hit) {
+                let p = along(o, d, hit.0)
+                let open = slit(p)
+                if open > 0.0 {
+                    near = hit.0
+                    let lit = std.num.max((p.y * KEY.y + p.z * KEY.z) / WALL, 0.0)
+                    tone = 0.30 + 0.45 * lit + 0.16 * (p.x * 5.0).sin().abs()
+                    if open < 0.16 { tone = 1.0 }
+                }
+                if near > 90.0 {
+                    if wall(o, d, INNER * beat) is .Some(back) {
+                        let q = along(o, d, back.1)
+                        if slit(q) > 0.0 {
+                            near = back.1
+                            let lit = std.num.max(0.0 - (q.y * KEY.y + q.z * KEY.z) / INNER, 0.0)
+                            let rib = (q.x * 5.0).sin() * 0.5 + 0.5
+                            tone = 0.04 + 0.13 * lit + 0.04 * rib
+                        }
+                    }
+                }
+            }
+            for k in cells {
+                let m = Vec3 { x: o.x - k.at.x, y: o.y - k.at.y, z: o.z - k.at.z }
+                let mf = dot(m, k.face) * (THICK - 1.0)
+                let df = dot(d, k.face) * (THICK - 1.0)
+                let mo = Vec3 { x: m.x + k.face.x * mf, y: m.y + k.face.y * mf, z: m.z + k.face.z * mf }
+                let dd = Vec3 { x: d.x + k.face.x * df, y: d.y + k.face.y * df, z: d.z + k.face.z * df }
+                let a = dot(dd, dd)
+                let b = dot(mo, dd)
+                let q = b * b - a * (dot(mo, mo) - WIDE * WIDE)
+                if q < 0.0 { continue }
+                let s = (0.0 - b - q.sqrt()) / a
+                if s <= 0.0 || s >= near { continue }
+                near = s
+                kind = deadvein.dots.RED
+                let n0 = along(mo, dd, s)
+                let nf = dot(n0, k.face) * (THICK - 1.0)
+                let n = unit(Vec3 { x: n0.x + k.face.x * nf, y: n0.y + k.face.y * nf, z: n0.z + k.face.z * nf })
+                let p = along(m, d, s)
+                let pf = dot(p, k.face)
+                let mid = (dot(p, p) - pf * pf).sqrt() / WIDE
+                tone = 0.50 + 0.75 * std.num.max(dot(n, KEY), 0.0)
+                if mid < 0.40 { tone *= 0.16 }
+            }
+            for k in plug {
+                let m = Vec3 { x: o.x - k.at.x, y: o.y - k.at.y, z: o.z - k.at.z }
+                let b = dot(m, d)
+                let q = b * b - dot(m, m) + k.r * k.r
+                if q < 0.0 { continue }
+                let s = 0.0 - b - q.sqrt()
+                if s <= 0.0 || s >= near { continue }
+                near = s
+                let p = along(m, d, s)
+                let lit = std.num.max((p.x * KEY.x + p.y * KEY.y + p.z * KEY.z) / k.r, 0.0)
+                let weave = ((p.x + k.at.x) * 21.0 + (p.y + k.at.y) * 13.0).sin() * ((p.y + k.at.y) * 19.0 - (p.z + k.at.z) * 11.0).sin()
+                if weave.abs() < 0.10 {
+                    kind = deadvein.dots.BONE
+                    tone = 0.55 + 0.4 * lit
+                } else {
+                    kind = deadvein.dots.DRIED
+                    tone = 0.45 + 0.60 * lit
+                }
+            }
+            if near < 90.0 {
+                let edge = (u.abs() * scale / (w / 2.0) - 0.72) / 0.26
+                tone *= 1.0 - std.num.clamp(edge, 0.0, 1.0)
+                c.put(x.to_i64(), y.to_i64(), tone, kind)
+            }
+        }
+    }
+}

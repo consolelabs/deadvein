@@ -1,0 +1,130 @@
+namespace deadvein.lists
+
+pub struct Block { name: str, url: str, on: bool, names: std.Set<str>, spans: Vec<deadvein.ip.Net>, at: i64, hits: u64, trouble: str }
+
+pub struct Source { name: str, url: str, about: str }
+
+pub fn known() -> Vec<Source> {
+    [
+        Source { name: "steven-black", url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", about: "ads and malware" },
+        Source { name: "peter-lowe", url: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=nohtml&showintro=0&mimetype=plaintext", about: "ads and trackers" },
+        Source { name: "spamhaus-drop", url: "https://www.spamhaus.org/drop/drop.txt", about: "networks run by criminals" },
+    ]
+}
+
+pub fn empty(name: str, url: str, on: bool) -> Block { Block { name: name.clone(), url: url.clone(), on, names: std.Set.new(), spans: [], at: 0, hits: 0, trouble: "" } }
+
+pub fn Block.count(b: Block) -> u64 { b.names.len() + b.spans.len() }
+
+fn before(line: str, mark: str) -> str {
+    let at = line.find(mark) ?? line.len()
+    line[0..at].clone()
+}
+
+pub fn Block.read(mut b: Block, text: str) {
+    b.names = std.Set.with_capacity(1024)
+    b.spans = []
+    for raw in text.lines() {
+        if raw.starts_with("!") || raw.starts_with("#") || raw.starts_with(";") || raw.starts_with("[") { continue }
+        let line = before(before(raw, "#"), ";").trim().clone()
+        if line.is_empty() { continue }
+        if line.starts_with("||") {
+            let name = deadvein.names.clean(before(line[2..line.len()].clone(), "^"))
+            if !name.is_empty() { b.names.insert(".$name") }
+            continue
+        }
+        let w = deadvein.rules.words(line)
+        if w.len() >= 2 && deadvein.ip.parse(w[0]).is_some() {
+            for i in 1..w.len() {
+                let name = deadvein.names.clean(w[i])
+                if !name.is_empty() && name != "localhost.localdomain" { b.names.insert(name) }
+            }
+            continue
+        }
+        if deadvein.ip.parse_net(w[0]) is .Some(n) {
+            if deadvein.ip.reach(n.base) == deadvein.ip.Reach.World && n.bits >= 8 { b.spans.push(n) }
+            continue
+        }
+        let own = w[0].clone()
+        if own.starts_with("*.") { own = own[2..own.len()].clone() }
+        let name = deadvein.names.clean(own)
+        if !name.is_empty() { b.names.insert(".$name") }
+    }
+}
+
+pub fn Block.has(b: Block, name: str, a: Option<deadvein.ip.Addr>) -> bool {
+    if !b.on { return false }
+    if a is .Some(x) {
+        if deadvein.ip.reach(x) != deadvein.ip.Reach.World { return false }
+        for n in b.spans { if n.has(x) { return true } }
+    }
+    if name.is_empty() || b.names.len() == 0 { return false }
+    if b.names.contains(name) || b.names.contains(".$name") { return true }
+    let raw: [u8] = std.bytes.of_str(name)
+    for i in 0..raw.len() { if raw[i] == '.' && b.names.contains_str(name[i..name.len()]) { return true } }
+    false
+}
+
+pub fn hit(all: Vec<Block>, name: str, a: Option<deadvein.ip.Addr>) -> Option<u64> {
+    for i in 0..all.len() { if all[i].has(name, a) { return .Some(i) } }
+    .None
+}
+
+pub fn listed(home: str) -> Vec<(str, str, bool)> needs { std.sys.Fs } {
+    let out: Vec<(str, str, bool)> = []
+    for raw in deadvein.disk.text("${deadvein.disk.settings(home)}/lists").lines() {
+        if raw.starts_with("#") { continue }
+        let w = deadvein.rules.words(raw)
+        if w.len() >= 2 { out.push((w[0].clone(), w[1].clone(), !(w.len() > 2 && w[2] == "off"))) }
+    }
+    out
+}
+
+pub fn save(home: str, all: Vec<(str, str, bool)>) -> bool needs { std.sys.Fs } {
+    let out = ""
+    for x in all { out.push("${x.0} ${x.1}${if x.2 { "" } else { " off" }}\n") }
+    deadvein.disk.write("${deadvein.disk.settings(home)}/lists", out)
+}
+
+fn file(home: str, name: str) -> str { "${deadvein.disk.cache(home)}/$name.list" }
+
+pub fn load(home: str, name: str, url: str, on: bool) -> Block needs { std.sys.Fs } {
+    let b = empty(name, url, on)
+    let path = file(home, name)
+    b.at = deadvein.disk.changed(path) / 1000000000
+    if b.at > 0 { b.read(deadvein.disk.text(path)) } else { b.trouble = "not downloaded" }
+    b
+}
+
+pub fn fetch(home: str, name: str, url: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let path = file(home, name)
+    let fresh = "$path.new"
+    if !deadvein.disk.write(fresh, "") { return "couldn't write to ${deadvein.disk.short(home, path)}" }
+    let got = deadvein.tool.run(["/usr/bin/curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-filesize", "50000000", "--connect-timeout", "10", "-m", "60", "-o", fresh.clone(), "--", url.clone()], 70)
+    if got.code != 0 {
+        deadvein.disk.remove(fresh)
+        return if got.code == 22 { "the server refused it" } else if got.code == 6 || got.code == 7 || got.code == 28 { "couldn't reach the server" } else { "download failed (curl ${got.code})" }
+    }
+    let b = empty(name, url, true)
+    b.read(deadvein.disk.text(fresh))
+    if b.count() == 0 {
+        deadvein.disk.remove(fresh)
+        return "nothing in it looks like a server"
+    }
+    std.sys.Fs.rename(fresh, path) catch { std.sys.IoError { .. } => return "couldn't save it" }
+    ""
+}
+
+pub fn good_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 40 { return false }
+    for c in std.bytes.of_str(s) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+    true
+}
+
+pub fn name_for(url: str) -> str {
+    let w = deadvein.rules.lower(url).replace("https://", "")
+    let host = w.split("/")[0].clone()
+    let out = ""
+    for c in std.bytes.of_str(deadvein.names.site(host)) { if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { out.push_byte(c) } else { out.push("-") } }
+    out
+}

@@ -1,0 +1,124 @@
+namespace deadvein.known
+
+const NOTES: str = "mDNSResponder|looks up every server name, and finds devices nearby|nothing will load
+apsd|keeps the line open for Apple push notifications|messages and calls arrive late
+cloudd|syncs iCloud data for apps|iCloud stops syncing
+bird|syncs iCloud Drive files|iCloud Drive stops syncing
+fileproviderd|syncs cloud folders in Finder|cloud folders stop syncing
+nsurlsessiond|downloads and uploads in the background for other apps|background downloads stop
+softwareupdated|looks for macOS updates|security updates stop arriving
+SoftwareUpdateNotificationManager|tells you about macOS updates|update notices stop
+mobileassetd|downloads fonts, voices and security data|some features stay out of date
+XProtectUpdateService|updates the malware list macOS uses|malware checks get old
+trustd|checks if certificates were revoked|bad certificates go unnoticed
+syspolicyd|checks new apps with Apple before they open|new apps open slowly or not at all
+timed|sets the clock|the clock drifts and secure sites start to fail
+rapportd|talks to your other Apple devices|Handoff and Universal Clipboard stop
+sharingd|AirDrop, Handoff and shared folders|AirDrop stops
+identityservicesd|signs you in to iMessage and FaceTime|iMessage and FaceTime stop
+imagent|iMessage|iMessage stops
+akd|signs you in to your Apple Account|Apple sign-in stops
+accountsd|keeps account details up to date|accounts ask you to sign in again
+appstoreagent|App Store purchases and updates|apps stop updating
+appstored|App Store purchases and updates|apps stop updating
+storekitagent|in-app purchases|in-app purchases stop
+storedownloadd|downloads App Store apps|apps stop downloading
+locationd|works out where your Mac is|location stops working in apps
+weatherd|fetches the weather|the weather widget goes blank
+remindd|syncs reminders|reminders stop syncing
+calaccessd|syncs calendars|calendars stop syncing
+CalendarAgent|syncs calendars|calendars stop syncing
+contactsd|syncs contacts|contacts stop syncing
+AddressBookSourceSync|syncs contacts|contacts stop syncing
+photolibraryd|manages your photo library|photos may stop syncing
+photoanalysisd|recognises faces and scenes in your photos|nothing you would notice
+cloudphotod|syncs iCloud Photos|iCloud Photos stops syncing
+assistantd|Siri requests|Siri stops answering
+parsecd|sends Spotlight and Look Up searches to Apple|web suggestions in Spotlight stop
+suggestd|suggests contacts and events from your mail|nothing you would notice
+analyticsd|collects usage reports for Apple|nothing you would notice
+SubmitDiagInfo|sends crash and usage reports to Apple|nothing you would notice
+adprivacyd|picks ads for Apple's own apps|nothing you would notice
+triald|lets Apple test features on your Mac|nothing you would notice
+geod|fetches map data|maps stop loading
+mapspushd|traffic and map alerts|map alerts stop
+newsd|downloads Apple News stories|News stops updating
+gamed|Game Center|Game Center stops
+netbiosd|finds Windows computers nearby|Windows shares disappear from Finder
+smbd|shares your files with other computers|file sharing stops
+sshd|lets other computers sign in to this one|remote login stops
+screensharingd|lets others see your screen|screen sharing stops
+ControlCenter|receives AirPlay|AirPlay to this Mac stops
+AirPlayXPCHelper|plays to AirPlay speakers and TVs|AirPlay stops
+backupd|Time Machine backups|network backups stop
+findmydeviced|Find My for this Mac|this Mac can't be found if it's lost
+searchpartyd|finds nearby devices for Find My|nothing you would notice
+familycircled|Family Sharing|Family Sharing stops updating
+passd|Apple Pay and Wallet|Apple Pay stops
+securityd|keeps your passwords and keys|passwords stop syncing
+secd|keeps your passwords and keys|passwords stop syncing
+kernel_task|macOS itself|network drives stop
+launchd|starts everything else|some services stop starting
+configd|joins networks|the network may stop working
+symptomsd|judges how good your connection is|nothing you would notice
+WiFiAgent|the Wi-Fi menu|the Wi-Fi menu may stall
+curl|fetches a page or file from the command line|the script using it fails
+git|sends and receives code|push and pull fail
+ssh|signs in to another computer|remote sessions drop"
+
+pub struct Note { what: str, loss: str }
+
+pub fn note(name: str) -> Option<Note> {
+    for l in NOTES.lines() {
+        let part = l.split("|")
+        if part[0] == name || (name.len() >= 15 && part[0].starts_with(name)) { return .Some(Note { what: part[1].clone(), loss: part[2].clone() }) }
+    }
+    .None
+}
+
+pub struct Who { key: str, name: str, path: str, via: str }
+
+pub fn app_in(path: str) -> (str, str) {
+    let at = path.find(".app/") ?? path.len()
+    if at == path.len() { return ("", "") }
+    let bundle = path[0..at + 4].clone()
+    let file = deadvein.disk.last_part(bundle)
+    (file[0..file.len() - 4].clone(), bundle)
+}
+
+pub fn of(pid: u32, name: str) -> Who needs { deadvein.mac.Sys } {
+    let path = deadvein.mac.path_of(pid)
+    if path.is_empty() { return Who { key: name.clone(), name: name.clone(), path: "", via: "" } }
+    let (app, bundle) = app_in(path)
+    let file = deadvein.disk.last_part(path)
+    if !app.is_empty() { return Who { key: bundle.clone(), name: app.clone(), path: bundle, via: if file == app { "" } else { file } } }
+    if path.contains(".xpc/") || path.contains("/WebKit.framework/") {
+        let owner = deadvein.mac.Sys.owner_of(pid.to_i32())
+        if owner > 1 && owner != pid.to_i32() {
+            let (boss, home) = app_in(deadvein.mac.path_of(owner.to_u32()))
+            if !boss.is_empty() { return Who { key: home.clone(), name: boss, path: home, via: file } }
+        }
+    }
+    Who { key: path.clone(), name: file, path, via: "" }
+}
+
+pub fn signer(path: str) -> str needs { std.sys.Process } {
+    if path.is_empty() { return "" }
+    let got = deadvein.tool.run(["/usr/bin/codesign", "-dv", "--verbose=2", "--", path.clone()], 10)
+    signer_in(got.err, got.code)
+}
+
+pub fn signer_in(text: str, code: i32) -> str {
+    if code != 0 { return if text.contains("not signed") { "nobody" } else { "" } }
+    for l in text.lines() {
+        if !l.starts_with("Authority=") { continue }
+        let who = l[10..l.len()].clone()
+        if who == "Software Signing" || who == "Apple Mac OS Application Signing" { return if who == "Software Signing" { "Apple" } else { "the App Store" } }
+        let colon = who.find(": ") ?? who.len()
+        if colon == who.len() { return who }
+        let name = who[colon + 2..who.len()].clone()
+        let end = name.find(" (") ?? name.len()
+        return name[0..end].clone()
+    }
+    if text.contains("Signature=adhoc") { "nobody" } else { "" }
+}

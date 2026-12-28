@@ -1,0 +1,150 @@
+namespace deadvein.demo
+
+const CAST: str = "Lantern|/Applications/Lantern.app|Lantern Browser Co
+video.northreel.example,NL,443,burst,9000,2400000
+www.harborpost.example,US,443,burst,2600,61000
+cdn.harborpost.example,DE,443,burst,1900,210000
+img.tidepool.example,IE,443,burst,1500,94000
+ads.brightpixel.example,US,443,steady,4200,8800
+collect.brightpixel.example,US,443,steady,3100,300
+Stowaway|/Applications/Stowaway.app|Stowaway SAS
+up.stowaway.example,FR,443,wave,860000,5200
+api.stowaway.example,FR,443,trickle,700,1900
+Parley|/Applications/Parley.app|Parley Inc
+edge.parley.example,US,443,steady,1800,5400
+files.parley.example,US,443,burst,52000,31000
+events.sentrypost.example,US,443,steady,6400,420
+Overtone|/Applications/Overtone.app|Overtone AB
+stream.overtone.example,SE,443,wave,2100,320000
+api.overtone.example,SE,443,trickle,600,2100
+stats.overtone.example,SG,443,steady,2300,260
+Courier|/Applications/Courier.app|Courier GmbH
+imap.courier.example,CH,993,trickle,480,7600
+smtp.courier.example,CH,465,burst,18000,900
+pixel.mailmetric.example,RO,443,steady,1200,90,late
+Kiln|/Applications/Kiln.app|Kiln Pty Ltd
+license.kiln.example,AU,443,trickle,900,700
+crash.kiln.example,US,443,steady,1500,180
+nightly-backup|/Users/sam/bin/nightly-backup|nobody
+vault.coldstore.example,BR,22,wave,190000,2600
+Paperweight|/Applications/Paperweight.app|Paperweight KK
+sync.paperweight.example,JP,443,trickle,2600,3900
+git|/usr/bin/git|Apple
+code.forge.example,US,22,burst,3300,46000
+mDNSResponder|/usr/sbin/mDNSResponder|Apple
+router.lan,,53,steady,310,840
+softwareupdated|/usr/libexec/softwareupdated|Apple
+updates.orchard.example,US,443,trickle,420,5100
+timed|/usr/libexec/timed|Apple
+time.orchard.example,US,123,trickle,48,48"
+
+struct Part { app: u64, name: str, code: str, addr: deadvein.ip.Addr, port: u64, style: str, out: u64, coming: u64, sent: u64, got: u64, near: u64, dead: u64, late: bool }
+
+pub struct Demo { parts: Vec<Part>, who: Map<u32, deadvein.known.Who>, signed: Map<str, str>, tick: u64, asked: u64 }
+
+pub fn Demo.new() -> Demo {
+    let d = Demo { parts: [], who: Map.new(), signed: Map.new(), tick: 0, asked: 0 }
+    let app: u64 = 0
+    let n: u64 = 10
+    for l in CAST.lines() {
+        let a = l.split("|")
+        if a.len() == 3 {
+            app += 1
+            d.who.insert((400 + app * 37).to_u32(), deadvein.known.Who { key: a[1].clone(), name: a[0].clone(), path: a[1].clone(), via: "" })
+            d.signed.insert(a[1].clone(), a[2].clone())
+            continue
+        }
+        let p = l.split(",")
+        n += 1
+        d.parts.push(Part { app, name: p[0].clone(), code: p[1].clone(), addr: if p[1].is_empty() { deadvein.ip.four(3232235777) } else { deadvein.ip.four(3325256704 + n) }, port: std.num.parse_u64(p[2]) ?? 443, style: p[3].clone(), out: std.num.parse_u64(p[4]) ?? 0, coming: std.num.parse_u64(p[5]) ?? 0, sent: 0, got: 0, near: 50000 + n, dead: 0, late: p.len() > 6 })
+    }
+    d
+}
+
+pub fn Demo.names(d: Demo) -> Vec<deadvein.names.Heard> {
+    let out: Vec<deadvein.names.Heard> = []
+    for p in d.parts { out.push(deadvein.names.Heard { key: "", addr: p.addr, name: p.name.clone(), how: .Tls }) }
+    out
+}
+
+pub fn Demo.pins(d: Demo, a: deadvein.atlas.Atlas) -> Map<deadvein.ip.Addr, u64> {
+    let out: Map<deadvein.ip.Addr, u64> = Map.new()
+    for p in d.parts { out.insert(p.addr, a.find(p.code)) }
+    out
+}
+
+fn chance(a: u64, b: u64) -> f64 {
+    let s = (a.to_f64() * 12.9898 + b.to_f64() * 78.233).sin() * 43758.5453
+    s - s.floor()
+}
+
+fn level(style: str, k: u64, t: u64) -> f64 {
+    let x = t.to_f64()
+    let own = chance(k, 3)
+    let jitter = 0.7 + 0.6 * chance(k, t)
+    if style == "steady" { return jitter * 0.8 }
+    if style == "trickle" { return if chance(k, t) > 0.72 { jitter } else { 0.0 } }
+    if style == "wave" { return std.num.max((x / (9.0 + own * 8.0) + own * 6.0).sin() * 0.5 + 0.55, 0.0) * jitter }
+    let beat = (t + k * 5) % (14 + k % 9)
+    if beat < 5 { jitter * (1.0 - beat.to_f64() * 0.16) } else if chance(k, t + 9) > 0.86 { 0.12 * jitter } else { 0.0 }
+}
+
+pub fn Demo.step(mut d: Demo, stopped: std.Set<str>, asking: bool) -> Vec<deadvein.feed.Open> {
+    d.tick += 1
+    if asking { d.asked += 1 }
+    let out: Vec<deadvein.feed.Open> = []
+    for i in 0..d.parts.len() {
+        if d.parts[i].late && d.asked < 4 { continue }
+        let udp = d.parts[i].port == 53 || d.parts[i].port == 123
+        if stopped.contains(deadvein.names.link_key(!udp, d.parts[i].near, d.parts[i].addr, d.parts[i].port)) {
+            d.parts[i].dead += 1
+            if d.parts[i].dead > 14 {
+                d.parts[i].dead = 0
+                d.parts[i].near += 100
+                d.parts[i].sent = 0
+                d.parts[i].got = 0
+            }
+        } else {
+            let x = level(d.parts[i].style, i, d.tick)
+            d.parts[i].sent += (d.parts[i].out.to_f64() * x).to_u64()
+            d.parts[i].got += (d.parts[i].coming.to_f64() * x).to_u64()
+            d.parts[i].dead = 0
+        }
+        if d.parts[i].dead > 2 { continue }
+        let p = d.parts[i]
+        let pid = (400 + p.app * 37).to_u32()
+        out.push(deadvein.feed.Open { pid, name: "", key: "$pid ${p.near} ${p.name}", flow: deadvein.feed.Flow { tcp: !udp, near: p.near, far: p.addr, port: p.port, linked: true, listening: false, looped: false, coming: p.got, out: p.sent, rtt: if p.code.is_empty() { 2.4 } else { 18.0 + chance(i, 77) * 210.0 } } })
+    }
+    out
+}
+
+pub fn past() -> Vec<deadvein.history.Tally> {
+    let out: Vec<deadvein.history.Tally> = []
+    let app = ""
+    let k: u64 = 0
+    for l in CAST.lines() {
+        let a = l.split("|")
+        if a.len() == 3 {
+            app = a[0].clone()
+            continue
+        }
+        let p = l.split(",")
+        k += 1
+        if p.len() > 6 { continue }
+        let scale = 4000.0 + chance(k, 5) * 9000.0
+        let up = (std.num.parse_f64(p[4]) ?? 0.0) * scale * (if p[3] == "wave" { 0.4 } else { 0.8 })
+        let down = (std.num.parse_f64(p[5]) ?? 0.0) * scale * (if p[3] == "burst" { 0.3 } else { 0.7 })
+        out.push(deadvein.history.Tally { app: app.clone(), server: p[0].clone(), place: p[1].clone(), out: up.to_u64(), coming: down.to_u64() })
+    }
+    out
+}
+
+pub const RULES: str = "deny Parley events.sentrypost.example
+allow Stowaway *.stowaway.example
+deny * *.brightpixel.example
+deny Kiln crash.kiln.example
+
+[cafe]
+deny nightly-backup *
+deny * local in
+"

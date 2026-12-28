@@ -1,0 +1,42 @@
+namespace deadvein.disk
+
+pub fn text(path: str) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(path, 67108864) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(raw.view_of())
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
+pub fn changed(path: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }
+    st.modified.ns
+}
+
+fn folder_of(path: str) -> str {
+    let b: [u8] = std.bytes.of_str(path)
+    let at = b.len()
+    while at > 1 && b[at - 1] != '/' { at -= 1 }
+    path[0..std.num.max(at, 2) - 1].clone()
+}
+
+pub fn last_part(path: str) -> str {
+    let part = path.split("/")
+    part[part.len() - 1].clone()
+}
+
+pub fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(folder_of(path)) catch { std.sys.IoError { .. } => return false }
+    let to = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+    std.sys.Fs.write_atomic(to, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn remove(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => () } }
+
+pub fn settings(home: str) -> str { "$home/.config/deadvein" }
+pub fn support(home: str) -> str { "$home/Library/Application Support/deadvein" }
+pub fn cache(home: str) -> str { "$home/Library/Caches/deadvein" }
+
+pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+pub fn short(home: str, path: str) -> str { if path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() } }

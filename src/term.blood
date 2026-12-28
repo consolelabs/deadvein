@@ -1,0 +1,189 @@
+namespace deadvein.term
+
+@derive(Copy, Eq)
+pub enum Key { None, Up, Down, Left, Right, PageUp, PageDown, Top, Bottom, Enter, Tab, Back, Delete, Escape, Gone, Other, Char { c: u8 }, Click { x: u64, y: u64 }, Wheel { up: bool, x: u64, y: u64 }, Focus { on: bool } }
+
+@derive(Copy, Eq)
+pub struct Size { rows: u64, cols: u64 }
+
+@derive(Copy, Eq)
+pub enum Ground { Dark, Light }
+
+pub struct Term { saved: deadvein.mac.Mode, raw: bool, open: bool, keys: Vec<u8>, ended: bool }
+
+pub fn put(s: [u8]) needs { deadvein.mac.Sys } {
+    let at: u64 = 0
+    while at < s.len() {
+        let n = deadvein.mac.Sys.write(1, s[at..s.len()])
+        if n <= 0 { return }
+        at += n.to_u64()
+    }
+}
+
+pub fn say(s: str) needs { deadvein.mac.Sys } { put(std.bytes.of_str(s)) }
+
+pub fn size() -> Size needs { deadvein.mac.Sys } {
+    let w = deadvein.mac.Window { rows: 0, cols: 0, x: 0, y: 0 }
+    let ok = deadvein.mac.Sys.window(1, 1074295912, mut w)
+    if ok != 0 || w.cols == 0 || w.rows == 0 { return Size { rows: 24, cols: 80 } }
+    Size { rows: w.rows.to_u64(), cols: w.cols.to_u64() }
+}
+
+const ENTER: str = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?7l\x1b[2J"
+const LEAVE: str = "\x1b[0m\x1b[?7h\x1b[?1004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"
+
+fn Term.go_raw(mut t: Term) needs { deadvein.mac.Sys } {
+    let raw = deadvein.mac.Mode { words: t.saved.words }
+    deadvein.mac.Sys.make_raw(mut raw)
+    t.raw = deadvein.mac.Sys.set_mode(0, 0, raw) == 0
+}
+
+pub fn open() -> Term needs { deadvein.mac.Sys } {
+    let t = Term { saved: deadvein.mac.Mode { words: [0; 9] }, raw: false, open: true, keys: [], ended: false }
+    let _ = deadvein.mac.Sys.signal(1, 1)
+    if deadvein.mac.Sys.get_mode(0, mut t.saved) == 0 { t.go_raw() }
+    say(ENTER)
+    t
+}
+
+pub fn Term.close(mut t: Term) needs { deadvein.mac.Sys } {
+    if !t.open { return }
+    t.open = false
+    say(LEAVE)
+    if t.raw { let _ = deadvein.mac.Sys.set_mode(0, 0, t.saved) }
+    t.raw = false
+}
+
+pub fn Term.reopen(mut t: Term) needs { deadvein.mac.Sys } {
+    if t.open { return }
+    t.open = true
+    t.go_raw()
+    say(ENTER)
+}
+
+fn Term.fill(mut t: Term, ms: i32) -> bool needs { deadvein.mac.Sys } {
+    let w = deadvein.mac.Wait { fd: 0, want: 1, got: 0 }
+    if deadvein.mac.Sys.poll(mut w, 1, ms) <= 0 { return false }
+    let buf: Vec<u8> = std.Vec.filled(256u64, 0u8)
+    let n = deadvein.mac.Sys.read(0, mut buf)
+    if n <= 0 {
+        t.ended = true
+        return false
+    }
+    for i in 0..n.to_u64() { t.keys.push(buf[i]) }
+    true
+}
+
+pub fn Term.drain(mut t: Term) needs { deadvein.mac.Sys } {
+    let left: u64 = 64
+    while left > 0 && t.fill(0) { left -= 1 }
+    t.keys.clear()
+}
+
+fn Term.take(mut t: Term) -> u8 {
+    let c = t.keys[0]
+    t.keys = t.keys.slice(1, t.keys.len())
+    c
+}
+
+fn Term.more(mut t: Term) -> bool needs { deadvein.mac.Sys } { t.keys.len() > 0 || t.fill(30) }
+
+fn Term.mouse(mut t: Term) -> Key needs { deadvein.mac.Sys } {
+    let part: [u64; 3] = [0, 0, 0]
+    let at: u64 = 0
+    while t.more() {
+        let c = t.take()
+        if c == ';' {
+            at += 1
+            if at > 2 { return .Other }
+        } else if c >= '0' && c <= '9' {
+            part[at] = std.num.min(part[at] * 10 + (c - '0').to_u64(), 100000)
+        } else {
+            let x = std.num.max(part[1], 1) - 1
+            let y = std.num.max(part[2], 1) - 1
+            if c != 'M' { return .Other }
+            if part[0] == 0 { return .Click { x, y } }
+            if part[0] == 64 || part[0] == 65 { return .Wheel { up: part[0] == 64, x, y } }
+            return .Other
+        }
+    }
+    .Other
+}
+
+fn Term.sequence(mut t: Term) -> Key needs { deadvein.mac.Sys } {
+    let c = t.take()
+    if c == '<' { return t.mouse() }
+    if c == 'A' { return .Up }
+    if c == 'B' { return .Down }
+    if c == 'C' { return .Right }
+    if c == 'D' { return .Left }
+    if c == 'H' { return .Top }
+    if c == 'F' { return .Bottom }
+    if c == 'I' { return .Focus { on: true } }
+    if c == 'O' { return .Focus { on: false } }
+    if c == 'Z' { return .Back }
+    let last = c
+    while last < 64 && t.more() { last = t.take() }
+    if last != '~' { return .Other }
+    if c == '1' || c == '7' { return .Top }
+    if c == '4' || c == '8' { return .Bottom }
+    if c == '5' { return .PageUp }
+    if c == '6' { return .PageDown }
+    if c == '3' { return .Delete }
+    .Other
+}
+
+pub fn Term.key(mut t: Term, ms: i32) -> Key needs { deadvein.mac.Sys } {
+    if t.keys.len() == 0 && !t.fill(ms) { return if t.ended { .Gone } else { .None } }
+    let c = t.take()
+    if c == 27 {
+        if !t.more() { return .Escape }
+        if t.keys[0] != '[' && t.keys[0] != 'O' { return .Escape }
+        let _ = t.take()
+        if !t.more() { return .Escape }
+        return t.sequence()
+    }
+    if c == 13 || c == 10 { return .Enter }
+    if c == 9 { return .Tab }
+    if c == 3 { return .Gone }
+    if c == 127 || c == 8 { return .Delete }
+    if c < 32 { return .Other }
+    .Char { c }
+}
+
+fn shade_of(s: str, at: u64) -> u64 {
+    let n: u64 = 0
+    let b: [u8] = std.bytes.of_str(s)
+    for i in at..std.num.min(at + 2, b.len()) {
+        let c = b[i]
+        n = n * 16 + (if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 }).to_u64()
+    }
+    n
+}
+
+pub fn ground_in(reply: str) -> Ground {
+    let at = reply.find("rgb:") ?? reply.len()
+    if at == reply.len() { return .Dark }
+    let tail = reply[at + 4..reply.len()].clone()
+    let part = tail.split("/")
+    if part.len() < 3 { return .Dark }
+    let light = shade_of(part[0], 0) * 3 + shade_of(part[1], 0) * 6 + shade_of(part[2], 0)
+    if light > 1400 { .Light } else { .Dark }
+}
+
+pub fn Term.ground(mut t: Term) -> Ground needs { deadvein.mac.Sys } {
+    if !t.raw { return .Dark }
+    say("\x1b]11;?\x1b\\\x1b[c")
+    let end = std.perf.now_ns() + 250000000
+    let seen: Vec<u8> = []
+    while std.perf.now_ns() < end {
+        if t.keys.len() == 0 && !t.fill(50) {
+            if t.ended { break }
+            continue
+        }
+        let c = t.take()
+        seen.push(c)
+        if c == 'c' && seen.contains('?') { break }
+    }
+    ground_in(std.text.from_utf8_lossy(seen))
+}

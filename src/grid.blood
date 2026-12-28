@@ -1,0 +1,222 @@
+namespace deadvein.grid
+
+@derive(Copy, Eq)
+pub enum Ink { Text, Gray, Faint, Red, Dried, Bone, Ash, Smoke, Night }
+
+@derive(Copy, Eq)
+pub enum Back { None, Row, Red, Dried }
+
+@derive(Copy, Eq)
+pub enum Colors { None, Few, Full }
+
+@derive(Copy, Eq)
+pub struct Cell { glyph: u32, ink: Ink, back: Back, bold: bool }
+
+@derive(Copy)
+pub struct Theme { colors: Colors, ground: deadvein.term.Ground }
+
+pub struct Grid { cols: u64, rows: u64, now: Vec<Cell>, was: Vec<Cell>, fresh: bool }
+
+const BLANK: Cell = Cell { glyph: 32, ink: Ink.Text, back: Back.None, bold: false }
+
+pub fn Grid.new() -> Grid { Grid { cols: 0, rows: 0, now: [], was: [], fresh: true } }
+
+pub fn Grid.begin(mut g: Grid, size: deadvein.term.Size) {
+    if g.cols != size.cols || g.rows != size.rows {
+        g.cols = size.cols
+        g.rows = size.rows
+        g.was = std.Vec.filled(size.cols * size.rows, BLANK)
+        g.now = std.Vec.filled(size.cols * size.rows, BLANK)
+        g.fresh = true
+        return
+    }
+    for i in 0..g.now.len() { g.now[i] = BLANK }
+}
+
+pub fn Grid.forget(mut g: Grid) { g.fresh = true }
+
+pub fn wide(c: u32) -> u64 {
+    if (c >= 768 && c < 880) || c == 8203 || c == 8204 || c == 8205 || c == 8206 || c == 8207 || (c >= 8234 && c < 8239) || (c >= 8288 && c < 8304) || (c >= 65024 && c < 65040) || c == 65279 { 0 } else if (c >= 4352 && c < 4448) || (c >= 11904 && c < 42192) || (c >= 44032 && c < 55204) || (c >= 63744 && c < 64256) || (c >= 65280 && c < 65377) || c >= 127744 { 2 } else { 1 }
+}
+
+pub fn cells(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += wide(c) }
+    n
+}
+
+pub fn Grid.set(mut g: Grid, x: u64, y: u64, c: Cell) { if x < g.cols && y < g.rows { g.now[y * g.cols + x] = c } }
+
+pub fn Grid.tint(mut g: Grid, x: u64, y: u64, width: u64, back: Back) {
+    if y >= g.rows { return }
+    for i in x..std.num.min(x + width, g.cols) { g.now[y * g.cols + i].back = back }
+}
+
+pub fn Grid.write(mut g: Grid, x: u64, y: u64, room: u64, s: str, ink: Ink, bold: bool) -> u64 {
+    if y >= g.rows { return x }
+    let end = std.num.min(x + room, g.cols)
+    let at = x
+    let cut = cells(s) > room
+    for c in s.chars() {
+        let n = wide(c)
+        if n == 0 { continue }
+        if at + n > end { break }
+        if cut && room > 3 && at + n + 1 > end {
+            g.set(at, y, Cell { glyph: 8230, ink, back: g.now[y * g.cols + at].back, bold })
+            at += 1
+            break
+        }
+        let v: u32 = c
+        if v < 32 || (v >= 127 && v < 160) { v = 63 }
+        g.set(at, y, Cell { glyph: v, ink, back: g.now[y * g.cols + at].back, bold })
+        if n == 2 { g.set(at + 1, y, Cell { glyph: 0, ink, back: g.now[y * g.cols + at + 1].back, bold }) }
+        at += n
+    }
+    at
+}
+
+pub fn Grid.text(mut g: Grid, x: u64, y: u64, room: u64, s: str) -> u64 { g.write(x, y, room, s, .Text, false) }
+pub fn Grid.bold(mut g: Grid, x: u64, y: u64, room: u64, s: str) -> u64 { g.write(x, y, room, s, .Text, true) }
+pub fn Grid.gray(mut g: Grid, x: u64, y: u64, room: u64, s: str) -> u64 { g.write(x, y, room, s, .Gray, false) }
+pub fn Grid.red(mut g: Grid, x: u64, y: u64, room: u64, s: str) -> u64 { g.write(x, y, room, s, .Red, false) }
+
+pub fn Grid.before(mut g: Grid, end: u64, y: u64, room: u64, s: str, ink: Ink, bold: bool) {
+    let n = std.num.min(cells(s), room)
+    if end >= n { let _ = g.write(end - n, y, n, s, ink, bold) }
+}
+
+pub fn Grid.stamp(mut g: Grid, x: u64, y: u64, s: str) -> u64 {
+    let n = cells(s) + 2
+    g.tint(x, y, n, .Red)
+    let _ = g.write(x + 1, y, n, s, .Night, true)
+    x + n
+}
+
+pub fn Grid.wipe(mut g: Grid, x: u64, y: u64, cols: u64, rows: u64) { for j in y..std.num.min(y + rows, g.rows) { for i in x..std.num.min(x + cols, g.cols) { g.now[j * g.cols + i] = BLANK } } }
+
+fn ink_code(t: Theme, ink: Ink) -> str {
+    if t.colors == Colors.None { return "39" }
+    let light = t.ground == deadvein.term.Ground.Light
+    if t.colors == Colors.Full {
+        return match ink {
+            .Text => "39",
+            .Gray => if light { "38;2;104;104;104" } else { "38;2;138;138;138" },
+            .Faint => if light { "38;2;190;190;190" } else { "38;2;74;74;74" },
+            .Red => if light { "38;2;196;20;46" } else { "38;2;220;31;58" },
+            .Dried => if light { "38;2;170;96;108" } else { "38;2;122;18;38" },
+            .Bone => if light { "38;2;40;40;40" } else { "38;2;228;228;228" },
+            .Ash => if light { "38;2;96;96;96" } else { "38;2;166;166;166" },
+            .Smoke => if light { "38;2;150;150;150" } else { "38;2;104;104;104" },
+            .Night => "38;2;13;13;13",
+        }
+    }
+    match ink {
+        .Text => "39",
+        .Gray => if light { "38;5;242" } else { "38;5;245" },
+        .Faint => if light { "38;5;250" } else { "38;5;239" },
+        .Red => "38;5;160",
+        .Dried => if light { "38;5;131" } else { "38;5;88" },
+        .Bone => if light { "38;5;235" } else { "38;5;254" },
+        .Ash => if light { "38;5;241" } else { "38;5;248" },
+        .Smoke => if light { "38;5;246" } else { "38;5;242" },
+        .Night => "38;5;232",
+    }
+}
+
+fn back_code(t: Theme, back: Back) -> str {
+    let light = t.ground == deadvein.term.Ground.Light
+    match (back, t.colors) {
+        (.None, _) => "49",
+        (.Row, .None) => "49",
+        (.Red, .None) => "7",
+        (.Dried, .None) => "49",
+        (.Row, .Full) => if light { "48;2;235;235;235" } else { "48;2;34;34;34" },
+        (.Red, .Full) => if light { "48;2;226;44;70" } else { "48;2;220;31;58" },
+        (.Dried, .Full) => if light { "48;2;244;214;219" } else { "48;2;60;12;20" },
+        (.Row, .Few) => if light { "48;5;255" } else { "48;5;235" },
+        (.Red, .Few) => "48;5;160",
+        (.Dried, .Few) => if light { "48;5;224" } else { "48;5;52" },
+    }
+}
+
+fn push_glyph(mut out: std.bytes.Bytes, c: u32) {
+    if c < 128 {
+        out.push_byte(c.to_u8())
+    } else if c < 2048 {
+        out.push_byte((192 + (c >> 6)).to_u8())
+        out.push_byte((128 + (c & 63)).to_u8())
+    } else if c < 65536 {
+        out.push_byte((224 + (c >> 12)).to_u8())
+        out.push_byte((128 + (c >> 6 & 63)).to_u8())
+        out.push_byte((128 + (c & 63)).to_u8())
+    } else {
+        out.push_byte((240 + (c >> 18)).to_u8())
+        out.push_byte((128 + (c >> 12 & 63)).to_u8())
+        out.push_byte((128 + (c >> 6 & 63)).to_u8())
+        out.push_byte((128 + (c & 63)).to_u8())
+    }
+}
+
+pub fn Grid.changes(mut g: Grid, t: Theme) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    if g.fresh { out.push_str("\x1b[0m\x1b[2J") }
+    let any = g.fresh
+    let style = BLANK
+    let known = false
+    for y in 0..g.rows {
+        let there = false
+        for x in 0..g.cols {
+            let k = y * g.cols + x
+            let c = g.now[k]
+            if !g.fresh && c == g.was[k] {
+                there = false
+                continue
+            }
+            if g.fresh && c == BLANK {
+                there = false
+                continue
+            }
+            if c.glyph == 0 {
+                if there { continue }
+                there = false
+                continue
+            }
+            if !there {
+                out.push_str("\x1b[")
+                out.push_u64(y + 1)
+                out.push_str(";")
+                out.push_u64(x + 1)
+                out.push_str("H")
+                there = true
+            }
+            if !known || style.ink != c.ink || style.back != c.back || style.bold != c.bold {
+                out.push_str("\x1b[0;")
+                if c.bold { out.push_str("1;") }
+                out.push_str(ink_code(t, c.ink))
+                out.push_str(";")
+                out.push_str(back_code(t, c.back))
+                out.push_str("m")
+                style = c
+                known = true
+            }
+            push_glyph(mut out, c.glyph)
+            any = true
+        }
+    }
+    if known { out.push_str("\x1b[0m") }
+    let keep = std.mem.take(mut g.now)
+    g.now = std.mem.replace(mut g.was, move keep)
+    g.fresh = false
+    if !any { out.clear() }
+    out
+}
+
+pub fn Grid.show(mut g: Grid, t: Theme) needs { deadvein.mac.Sys } {
+    let out = g.changes(t)
+    if out.len() == 0 { return }
+    let all = std.bytes.Bytes.with_capacity(out.len() + 16)
+    all.push_str("\x1b[?2026h")
+    all.push_bytes(out.view_of())
+    all.push_str("\x1b[?2026l")
+    deadvein.term.put(all.view_of())
+}

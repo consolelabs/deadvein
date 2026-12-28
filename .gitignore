@@ -1,0 +1,6 @@
+.blood/
+.build/
+.claude/
+/deadvein
+__pycache__/
+.DS_Store

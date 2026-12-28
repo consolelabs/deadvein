@@ -1,0 +1,193 @@
+namespace deadvein.ip
+
+@derive(Copy, Eq, Hash)
+pub struct Addr { hi: u64, lo: u64, six: bool }
+
+@derive(Copy, Eq)
+pub struct Net { base: Addr, bits: u64 }
+
+@derive(Copy, Eq)
+pub enum Reach { World, Near, Own }
+
+pub fn four(n: u64) -> Addr { Addr { hi: 0, lo: n, six: false } }
+
+fn digits(b: [u8], from: u64, to: u64, most: u64) -> Option<u64> {
+    if to <= from || to - from > 5 { return .None }
+    let n: u64 = 0
+    for i in from..to {
+        if b[i] < '0' || b[i] > '9' { return .None }
+        n = n * 10 + (b[i] - '0').to_u64()
+    }
+    if n > most { .None } else { .Some(n) }
+}
+
+fn parse4(s: str) -> Option<Addr> {
+    let part = s.split(".")
+    if part.len() != 4 { return .None }
+    let n: u64 = 0
+    for p in part {
+        let b = std.bytes.of_str(p)
+        match digits(b, 0, b.len(), 255) {
+            .Some(x) => n = n << 8 | x,
+            .None => return .None,
+        }
+    }
+    .Some(four(n))
+}
+
+fn hex(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    let n: u64 = 0
+    for c in std.bytes.of_str(s) {
+        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        n = n << 4 | v.to_u64()
+    }
+    .Some(n)
+}
+
+fn groups(s: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if s.is_empty() { return .Some(out) }
+    let part = s.split(":")
+    for i in 0..part.len() {
+        if i + 1 == part.len() && part[i].contains(".") {
+            match parse4(part[i]) {
+                .Some(a) => {
+                    out.push(a.lo >> 16)
+                    out.push(a.lo & 65535)
+                }
+                .None => return .None,
+            }
+            continue
+        }
+        match hex(part[i]) {
+            .Some(x) => out.push(x),
+            .None => return .None,
+        }
+    }
+    .Some(out)
+}
+
+fn parse6(s: str) -> Option<Addr> {
+    let halves = s.split("::")
+    if halves.len() > 2 { return .None }
+    let let_in = match groups(halves[0]) {
+        .Some(g) => g,
+        .None => return .None,
+    }
+    if halves.len() == 2 {
+        let tail = match groups(halves[1]) {
+            .Some(g) => g,
+            .None => return .None,
+        }
+        if let_in.len() + tail.len() > 7 { return .None }
+        while let_in.len() + tail.len() < 8 { let_in.push(0) }
+        for x in tail { let_in.push(x) }
+    }
+    if let_in.len() != 8 { return .None }
+    let hi: u64 = 0
+    let lo: u64 = 0
+    for i in 0u64..4u64 { hi = hi << 16 | let_in[i] }
+    for i in 4u64..8u64 { lo = lo << 16 | let_in[i] }
+    if hi == 0 && lo >> 32 == 65535 { return .Some(four(lo & 4294967295)) }
+    .Some(Addr { hi, lo, six: true })
+}
+
+pub fn parse(s: str) -> Option<Addr> {
+    let bare = s.split("%")[0].clone()
+    if bare.contains(":") { parse6(bare) } else { parse4(bare) }
+}
+
+pub fn parse_net(s: str) -> Option<Net> {
+    let part = s.split("/")
+    if part.len() > 2 { return .None }
+    let base = match parse(part[0]) {
+        .Some(a) => a,
+        .None => return .None,
+    }
+    let most: u64 = if base.six { 128 } else { 32 }
+    let bits = most
+    if part.len() == 2 {
+        let b = std.bytes.of_str(part[1])
+        match digits(b, 0, b.len(), most) {
+            .Some(n) => bits = n,
+            .None => return .None,
+        }
+    }
+    .Some(Net { base: masked(base, bits), bits })
+}
+
+fn high(bits: u64) -> u64 { if bits == 0 { 0 } else if bits >= 64 { std.u64.MAX } else { std.u64.MAX << (64 - bits) } }
+
+pub fn masked(a: Addr, bits: u64) -> Addr {
+    if !a.six { return four(a.lo & (high(bits) >> 32)) }
+    Addr { hi: a.hi & high(bits), lo: a.lo & high(if bits > 64 { bits - 64 } else { 0 }), six: true }
+}
+
+pub fn Net.has(n: Net, a: Addr) -> bool { n.base.six == a.six && masked(a, n.bits) == n.base }
+
+pub fn Net.show(n: Net) -> str {
+    let whole: u64 = if n.base.six { 128 } else { 32 }
+    if n.bits == whole { show(n.base) } else { "${show(n.base)}/${n.bits}" }
+}
+
+fn hex_of(n: u64) -> str {
+    let all: Vec<str> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    let out = ""
+    for k in 0u64..4u64 {
+        let d = n >> ((3 - k) * 4) & 15
+        if d != 0 || !out.is_empty() || k == 3 { out.push(all[d]) }
+    }
+    out
+}
+
+pub fn show(a: Addr) -> str {
+    if !a.six { return "${a.lo >> 24 & 255}.${a.lo >> 16 & 255}.${a.lo >> 8 & 255}.${a.lo & 255}" }
+    let g: Vec<u64> = []
+    for k in 0u64..4u64 { g.push(a.hi >> ((3 - k) * 16) & 65535) }
+    for k in 0u64..4u64 { g.push(a.lo >> ((3 - k) * 16) & 65535) }
+    let best: u64 = 8
+    let long: u64 = 1
+    let i: u64 = 0
+    while i < 8 {
+        let n: u64 = 0
+        while i + n < 8 && g[i + n] == 0 { n += 1 }
+        if n > long {
+            best = i
+            long = n
+        }
+        i += std.num.max(n, 1)
+    }
+    let out = ""
+    let k: u64 = 0
+    while k < 8 {
+        if k == best {
+            out.push("::")
+            k += long
+            continue
+        }
+        if !out.is_empty() && !out.ends_with(":") { out.push(":") }
+        out.push(hex_of(g[k]))
+        k += 1
+    }
+    out
+}
+
+pub fn reach(a: Addr) -> Reach {
+    if a.six {
+        if a.hi == 0 && a.lo == 1 { return .Own }
+        let top = a.hi >> 56
+        if top == 255 || top == 252 || top == 253 || a.hi >> 54 == 1018 || (a.hi == 0 && a.lo == 0) { return .Near }
+        return .World
+    }
+    let n = a.lo
+    if n >> 24 == 127 { return .Own }
+    if n >> 24 == 10 || n >> 24 == 0 || n >> 20 == 2753 || n >> 16 == 49320 || n >> 16 == 43518 || n >> 22 == 401 || n >> 28 >= 14 { return .Near }
+    .World
+}
+
+pub fn from_bytes(b: [u8], at: u64, six: bool) -> Addr {
+    if !six { return four(std.bytes.load_u32_be(b, at).to_u64()) }
+    let a = Addr { hi: std.bytes.load_u64_be(b, at), lo: std.bytes.load_u64_be(b, at + 8), six: true }
+    if a.hi == 0 && a.lo >> 32 == 65535 { four(a.lo & 4294967295) } else { a }
+}

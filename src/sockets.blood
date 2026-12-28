@@ -1,0 +1,33 @@
+namespace deadvein.sockets
+
+pub shareable extern service Proc {
+    fn info(pid: i32, flavor: i32, arg: u64, @ptr mut out: [u8], bytes: i32) -> i32 = "proc_pidinfo"
+    fn descriptor(pid: i32, fd: i32, flavor: i32, @ptr mut out: [u8], bytes: i32) -> i32 = "proc_pidfdinfo"
+}
+
+@derive(Copy)
+pub struct Link { pid: u32, tcp: bool, near: u64, far: deadvein.ip.Addr, port: u64 }
+
+pub fn swapped(n: u32) -> u64 { ((n & 255) << 8 | (n >> 8 & 255)).to_u64() }
+
+pub fn of(pid: u32) -> Vec<Link> needs { Proc } {
+    let out: Vec<Link> = []
+    let table: Vec<u8> = std.Vec.zeroed_u8(32768)
+    let n = Proc.info(pid.to_i32(), 1, 0, mut table, 32768)
+    if n <= 0 { return out }
+    let one: Vec<u8> = std.Vec.zeroed_u8(792)
+    for i in 0..n.to_u64() / 8 {
+        if std.bytes.load_u32_le(table, i * 8 + 4) != 2 { continue }
+        if Proc.descriptor(pid.to_i32(), std.bytes.load_u32_le(table, i * 8).to_i32(), 3, mut one, 792) != 792 { continue }
+        let kind = std.bytes.load_u32_le(one, 256)
+        if kind != 1 && kind != 2 { continue }
+        let port = swapped(std.bytes.load_u32_le(one, 264))
+        let near = swapped(std.bytes.load_u32_le(one, 268))
+        if port == 0 { continue }
+        let six = one[288] & 2 != 0
+        let far = deadvein.ip.from_bytes(one, if six { 296 } else { 308 }, six)
+        if far.hi == 0 && far.lo == 0 { continue }
+        out.push(Link { pid, tcp: kind == 2, near, far, port })
+    }
+    out
+}

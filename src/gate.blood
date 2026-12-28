@@ -1,0 +1,91 @@
+namespace deadvein.gate
+
+pub const ANCHOR: str = "com.apple/deadvein"
+
+const SCRIPT: str = "trap '' 1 2 3 15
+pf=$$1
+a=$$2
+[ -n \"$$($$pf -sr 2>/dev/null)\" ] || $$pf -f /etc/pf.conf 2>/dev/null
+case \"$$($$pf -sr 2>/dev/null)\" in
+*'anchor \"com.apple/*\"'*) ;;
+*) echo closed; exit 1 ;;
+esac
+t=$$($$pf -E 2>&1 | sed -n 's/^Token : *//p')
+echo ready
+while IFS= read -r n; do
+if head -c \"$$n\" | $$pf -a \"$$a\" -f - 2>/dev/null; then echo ok; else echo bad; fi
+done
+$$pf -a \"$$a\" -F rules 2>/dev/null
+$$pf -a \"$$a\" -F Tables 2>/dev/null
+[ -n \"$$t\" ] && $$pf -X \"$$t\" 2>/dev/null
+exit 0"
+
+const LISTEN: str = "trap '' 1 2 3 15
+\"$$1\" -i \"$$2\" -n -p -U -s 2048 -w - \"$$3\" 2>/dev/null &
+p=$$!
+cat >/dev/null
+kill -9 $$p"
+
+pub const FILTER: str = "udp src port 53 or (tcp dst port 443 and tcp[((tcp[12] & 0xf0) >> 2)] = 0x16) or (ip6[6] = 6 and ip6[42:2] = 443 and ip6[40 + ((ip6[52] & 0xf0) >> 2)] = 0x16)"
+
+@derive(Copy)
+pub struct Cut { tcp: bool, near: u64, far: deadvein.ip.Addr, port: u64, hold: bool = false }
+
+pub struct Tools { sudo: str, pf: str, dump: str }
+
+pub fn tools(home: str, real: bool) -> Tools { if real { Tools { sudo: "/usr/bin/sudo", pf: "/sbin/pfctl", dump: "/usr/sbin/tcpdump" } } else { Tools { sudo: "$home/bin/sudo", pf: "$home/bin/pfctl", dump: "$home/bin/tcpdump" } } }
+
+pub fn Cut.key(c: Cut) -> str { deadvein.names.link_key(c.tcp, c.near, c.far, c.port) }
+
+pub fn text(cuts: Vec<Cut>, nets: Vec<deadvein.ip.Net>) -> str {
+    let out = ""
+    if nets.len() > 0 {
+        out.push("table <deadvein> {")
+        for n in nets { out.push(" ${n.show()}") }
+        out.push(" }\nblock return out quick to <deadvein>\nblock drop in quick from <deadvein>\n")
+    }
+    for c in cuts {
+        let family = if c.far.six { "inet6" } else { "inet" }
+        let proto = if c.tcp { "tcp" } else { "udp" }
+        let far = deadvein.ip.show(c.far)
+        out.push("block ${if c.hold { "drop" } else { "return" }} out quick $family proto $proto from any port ${c.near} to $far port ${c.port}\n")
+        out.push("block drop in quick $family proto $proto from $far port ${c.port} to any port ${c.near}\n")
+    }
+    out
+}
+
+pub fn route() -> str needs { std.sys.Process } {
+    for l in deadvein.tool.run(["/sbin/route", "-n", "get", "default"], 5).out.lines() {
+        let w = deadvein.rules.words(l)
+        if w.len() == 2 && w[0] == "interface:" { return w[1].clone() }
+    }
+    "en0"
+}
+
+pub fn open(t: Tools, mut into: Vec<std.sys.IoChild>) needs { std.sys.Process } { deadvein.tool.start([t.sudo.clone(), "-n", "/bin/sh", "-c", SCRIPT, "deadvein", t.pf.clone(), ANCHOR], true, mut into) }
+
+pub fn listen(t: Tools, on: str, mut into: Vec<std.sys.IoChild>) needs { std.sys.Process } { deadvein.tool.start([t.sudo.clone(), "-n", "/bin/sh", "-c", LISTEN, "deadvein", t.dump.clone(), on.clone(), FILTER], true, mut into) }
+
+pub fn reply(mut c: std.sys.IoChild, seconds: u64) -> str {
+    let got = std.bytes.Bytes.with_capacity(64)
+    let end = std.perf.now_ns() + seconds * 1000000000
+    while std.perf.now_ns() < end {
+        let h = deadvein.tool.listen(mut c, mut got, 100000000)
+        let s = std.text.from_utf8_lossy(got.view_of())
+        if s.contains("\n") { return s.trim().clone() }
+        if h == deadvein.tool.Heard.Over { return "over" }
+    }
+    "slow"
+}
+
+pub fn send(mut c: std.sys.IoChild, rules: str) -> bool {
+    let all = "${rules.len()}\n$rules"
+    c.write_all(std.bytes.of_str(all)) catch { std.sys.IoError { .. } => return false }
+    reply(mut c, 5) == "ok"
+}
+
+pub fn lift(t: Tools) -> bool needs { std.sys.Process } {
+    let a = deadvein.tool.run([t.sudo.clone(), "-n", t.pf.clone(), "-a", ANCHOR, "-F", "rules"], 10)
+    let b = deadvein.tool.run([t.sudo.clone(), "-n", t.pf.clone(), "-a", ANCHOR, "-F", "Tables"], 10)
+    a.code == 0 && b.code == 0
+}

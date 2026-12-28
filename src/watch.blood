@@ -1,0 +1,1235 @@
+namespace deadvein.watch
+
+@derive(Copy, Eq)
+pub enum Page { Traffic, Rules, Lists, Log, Help, Details }
+
+pub struct Choice { label: str, place: deadvein.rules.Place }
+
+pub struct Sheet { ask: bool, deny: bool, app: u64, whos: Vec<str>, wheres: Vec<Choice>, who: u64, place: u64, when: u64, part: u64, began: u64, done: u64, heading: str }
+
+@derive(Copy, Eq)
+enum Line { None, Find, Rule }
+
+struct Ui { page: Page, group: deadvein.rows.Group, sort: deadvein.rows.Sort, rows: Vec<deadvein.rows.Row>, order: deadvein.rows.Order, cursor: str, top: u64, open: std.Set<str>, find: str, line: Line, typed: str, pick: u64, off: u64, sheet: Option<Sheet>, unlock: bool, refused: bool, note: str, note_red: bool, note_at: u64, focus: bool, eye: deadvein.globe.Spot, globe: deadvein.dots.Dots, vein: deadvein.dots.Dots, plot: deadvein.dots.Dots, still: bool, began: u64, last: u64, key_at: u64, before: Vec<Vec<deadvein.rules.Rule>>, quit: bool, side: bool, list_y: u64, list_h: u64, tabs: Vec<(u64, u64, Page)> }
+
+const WHEN: [str; 4] = ["forever", "until deadvein closes", "for 1 hour", "for 1 day"]
+
+fn page_name(p: Page) -> str {
+    match p {
+        .Traffic => "traffic",
+        .Rules => "rules",
+        .Lists => "lists",
+        .Log => "log",
+        .Help => "keys",
+        .Details => "details",
+    }
+}
+
+fn low(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn Ui.tell(mut u: Ui, s: str, red: bool) {
+    u.note = s.clone()
+    u.note_red = red
+    u.note_at = std.perf.now_ns()
+}
+
+fn Ui.seconds(u: Ui) -> f64 { if u.still { 2.0 } else { (std.perf.now_ns() - u.began).to_f64() / 1000000000.0 } }
+
+fn Ui.row(u: Ui) -> Option<u64> {
+    for i in 0..u.rows.len() { if u.rows[i].key == u.cursor { return .Some(i) } }
+    .None
+}
+
+fn Ui.rebuild(mut u: Ui, e: deadvein.engine.Engine, settle: bool) {
+    let was = u.row()
+    u.rows = deadvein.rows.build(e.book, e.atlas, u.group, u.sort, u.find, u.open, mut u.order, settle)
+    if u.row().is_none() && u.rows.len() > 0 { u.cursor = u.rows[std.num.min(was ?? 0, u.rows.len() - 1)].key.clone() }
+}
+
+fn draw_head(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, y: u64) {
+    let named = g.cols >= 62
+    if named { let _ = g.bold(2, y, 8, "deadvein") }
+    let x: u64 = if named { 13 } else { 2 }
+    u.tabs = []
+    for p in [Page.Traffic, Page.Rules, Page.Lists, Page.Log] {
+        if g.cols < 50 && u.page != p { continue }
+        let name = page_name(p)
+        let from = x
+        x = if u.page == p { g.bold(x, y, 12, name) } else { g.gray(x, y, 12, name) }
+        u.tabs.push((from, x, p))
+        x += 3
+    }
+    let end = g.cols - 2
+    if e.gate == deadvein.engine.Gate.Open {
+        let _ = g.stamp(end - 10, y, "guarding")
+        end -= 12
+    } else {
+        let s = if e.gate == deadvein.engine.Gate.Opening { "unlocking" } else if e.gate == deadvein.engine.Gate.Failed { "can't block" } else { "only watching" }
+        g.before(end, y, 14, s, if e.gate == deadvein.engine.Gate.Failed { .Red } else { .Gray }, false)
+        end -= deadvein.grid.cells(s) + 2
+    }
+    let more: Vec<str> = []
+    if e.asking { more.push("asks about new servers") }
+    if !e.profile.is_empty() { more.push("${e.profile} profile") }
+    let said = std.text.join(more, "  ")
+    if more.len() > 0 && end > x + deadvein.grid.cells(said) { g.before(end, y, end - x, said, .Gray, false) }
+}
+
+fn draw_spark(mut g: deadvein.grid.Grid, p: Vec<u64>, x: u64, y: u64, chosen: bool) {
+    let left: [u32; 5] = [0, 64, 4, 2, 1]
+    let right: [u32; 5] = [0, 128, 32, 16, 8]
+    let most: u64 = 1
+    for v in p { most = std.num.max(most, v) }
+    let cells = p.len() / 2
+    for c in 0..cells {
+        let one = tall(p[c * 2], most)
+        let two = tall(p[c * 2 + 1], most)
+        if one + two == 0 { continue }
+        g.set(x + c, y, deadvein.grid.Cell { glyph: 10240 + left[one] + right[two], ink: if c * 3 < cells { .Dried } else { .Red }, back: if chosen { .Row } else { .None }, bold: false })
+    }
+}
+
+fn tall(v: u64, most: u64) -> u64 { if v == 0 { 0 } else { std.num.clamp(((v.to_f64() / most.to_f64()).sqrt() * 4.0 + 0.4).floor(), 1.0, 4.0).to_u64() } }
+
+fn places_text(e: deadvein.engine.Engine, r: deadvein.rows.Row) -> str {
+    if r.place == 0 { return if r.near { "local network" } else { "unknown" } }
+    let first = e.atlas.places[r.place].name.clone()
+    if r.places.len() > 1 { "$first +${r.places.len() - 1}" } else { first }
+}
+
+fn draw_list(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, x: u64, y: u64, w: u64, h: u64) {
+    let where_w: u64 = if u.group == deadvein.rows.Group.Country { 0 } else if w >= 72 { 17 } else if w >= 54 { 14 } else { 0 }
+    let spark_w: u64 = if w >= 100 { 14 } else if w >= 84 { 11 } else { 0 }
+    let edge = x + w
+    let where_x = edge - where_w
+    let in_end = if where_w > 0 { where_x - 3 } else { edge }
+    let out_end = in_end - 11
+    let spark_x = low(out_end, 10 + spark_w + (if spark_w > 0 { 1u64 } else { 0 }))
+    let name_end = low(spark_x, 2)
+    let first = match u.group {
+        .App => "app",
+        .Site => "server",
+        .Country => "country",
+    }
+    if h < 2 { return }
+    let _ = g.gray(x + 2, y, 20, first)
+    if spark_w > 0 { let _ = g.gray(spark_x, y, spark_w, "last minute") }
+    g.before(out_end, y, 10, "out", .Gray, false)
+    g.before(in_end, y, 10, "in", .Gray, false)
+    if where_w > 0 { let _ = g.gray(where_x, y, where_w, "where") }
+    let room = h - 1
+    u.list_y = y + 1
+    u.list_h = room
+    if u.rows.len() == 0 {
+        let _ = g.gray(x + 2, y + 2, w - 2, if !u.find.is_empty() { "nothing matches ${u.find}" } else if e.book.tick == 0 { "listening" } else { "nothing is talking" })
+        return
+    }
+    let at = u.row() ?? 0
+    if at < u.top { u.top = at }
+    if at >= u.top + room { u.top = at + 1 - room }
+    if u.top > low(u.rows.len(), room) { u.top = low(u.rows.len(), room) }
+    for k in 0..room {
+        let i = u.top + k
+        if i >= u.rows.len() { break }
+        let r = u.rows[i]
+        let yy = y + 1 + k
+        let chosen = i == at
+        if chosen { g.tint(x, yy, w, .Row) }
+        let hot = r.busy > 0
+        let all_cut = r.denied > 0 && r.denied >= std.num.max(r.kids, 1)
+        if r.depth == 0 { let _ = g.write(x, yy, 1, if r.shown { "▾" } else { "▸" }, if chosen { .Red } else { .Faint }, false) } else if chosen { let _ = g.write(x, yy, 1, "▸", .Red, false) }
+        let blocking = e.gate == deadvein.engine.Gate.Open
+        let leaking = r.leaks > 0 && blocking
+        let tag = if r.denied == 0 { "" } else if leaking { "still flowing" } else if r.depth == 1 || all_cut { if blocking { "cut" } else { "denied" } } else if blocking { "${r.denied} cut" } else { "${r.denied} denied" }
+        let nx = x + 2 + r.depth * 2
+        let ink: deadvein.grid.Ink = if all_cut && blocking { .Red } else if hot { .Text } else { .Gray }
+        let whole = nx + deadvein.grid.cells(r.name) + deadvein.grid.cells(tag)
+        let gap: u64 = if whole + 2 > name_end { 1 } else { 2 }
+        if whole + gap > name_end && low(name_end, nx) < 24 { tag = "" }
+        let room_for = low(name_end, nx + (if tag.is_empty() { 0 } else { deadvein.grid.cells(tag) + gap }))
+        let end = g.write(nx, yy, room_for, r.name, ink, r.depth == 0 && hot)
+        if !tag.is_empty() { end = g.write(end + gap, yy, 14, tag, if leaking || (all_cut && blocking) { .Red } else { .Gray }, false) }
+        if !r.tail.is_empty() && end + 3 < name_end { let _ = g.gray(end + 2, yy, name_end - end - 2, r.tail) }
+        if spark_w > 0 && hot { draw_spark(mut g, deadvein.rows.past(e.book, r, spark_w * 2), spark_x, yy, chosen) }
+        g.before(out_end, yy, 10, deadvein.rows.rate(r.out), .Text, false)
+        g.before(in_end, yy, 10, deadvein.rows.rate(r.coming), .Gray, false)
+        if where_w > 0 { let _ = g.gray(where_x, yy, where_w, places_text(e, r)) }
+    }
+    if u.rows.len() > room {
+        let size = std.num.max(room * room / u.rows.len(), 1)
+        let from = u.top * (room - size) / std.num.max(low(u.rows.len(), room), 1)
+        for k in 0..size { let _ = g.write(edge + 1, y + 1 + from + k, 1, "┃", .Faint, false) }
+    }
+}
+
+fn draw_flow(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, x: u64, y: u64, w: u64, h: u64) {
+    let label: u64 = 13
+    if w < label + 20 || h < 2 { return }
+    let cols = w - label
+    u.plot.begin(cols, h)
+    let dots = cols * 2
+    let half = h * 2
+    let n = e.book.past_out.len()
+    let most_out: u64 = 1000
+    let most_in: u64 = 1000
+    let from = low(n, dots)
+    for i in from..n {
+        most_out = std.num.max(most_out, e.book.past_out[i])
+        most_in = std.num.max(most_in, e.book.past_in[i])
+    }
+    for i in from..n {
+        let px = (dots - (n - i)).to_i64()
+        let up = e.book.past_in[i]
+        let down = e.book.past_out[i]
+        let hi = if up == 0 { 0 } else { std.num.max((((up.to_f64() / most_in.to_f64()).sqrt()) * (half - 1).to_f64()).floor().to_u64(), 1) }
+        let ho = if down == 0 { 0 } else { std.num.max((((down.to_f64() / most_out.to_f64()).sqrt()) * (half - 1).to_f64()).floor().to_u64(), 1) }
+        for k in 0..hi { u.plot.put(px, (half - 1 - k).to_i64(), if k + 1 == hi { 1.0 } else { 0.30 }, deadvein.dots.BONE) }
+        for k in 0..ho { u.plot.put(px, (half + k).to_i64(), if k + 1 == ho { 1.0 } else { 0.55 }, deadvein.dots.RED) }
+    }
+    u.plot.show(mut g, x + label, y, 1.0)
+    let mid = h / 2
+    let _ = g.gray(x, y + mid - 1, 4, "in")
+    let _ = g.text(x + 4, y + mid - 1, label - 5, if e.book.in_rate == 0 { "0" } else { deadvein.rows.rate(e.book.in_rate) })
+    let _ = g.gray(x, y + mid, 4, "out")
+    let _ = g.write(x + 4, y + mid, label - 5, if e.book.out_rate == 0 { "0" } else { deadvein.rows.rate(e.book.out_rate) }, .Red, true)
+}
+
+fn target(e: deadvein.engine.Engine, r: deadvein.rows.Row) -> u64 {
+    let best: u64 = 0
+    let top: u64 = 0
+    for m in r.members {
+        let s = e.book.apps[m.0].servers[m.1]
+        if s.place == 0 { continue }
+        let v = s.out + s.coming + 1
+        if v > top {
+            top = v
+            best = s.place
+        }
+    }
+    best
+}
+
+fn spot(e: deadvein.engine.Engine, place: u64) -> deadvein.globe.Spot { deadvein.globe.Spot { lat: e.atlas.places[place].lat, lon: e.atlas.places[place].lon } }
+
+fn draw_globe(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, x: u64, y: u64, cols: u64, rows: u64, dt: f64) {
+    let routes: Vec<deadvein.globe.Route> = []
+    let main: Map<u64, u64> = Map.new()
+    let want = e.home
+    if u.row() is .Some(i) {
+        let r = u.rows[i]
+        let t = target(e, r)
+        if t > 0 { want = deadvein.globe.facing(e.home, spot(e, t)) }
+        for m in r.members {
+            let s = e.book.apps[m.0].servers[m.1]
+            if s.place == 0 { continue }
+            let flow = if s.out_rate + s.in_rate == 0 { 0.0 } else { std.num.clamp(((s.out_rate + s.in_rate).to_f64() + 1.0).ln() / 14.0, 0.15, 1.0) }
+            let cut = deadvein.rows.is_denied(s.doom.fate) && e.gate == deadvein.engine.Gate.Open
+            if main.lookup(s.place) is .Some(k) {
+                routes[k].flow = std.num.max(routes[k].flow, flow)
+                routes[k].cut = routes[k].cut && cut
+                continue
+            }
+            if routes.len() >= 9 { continue }
+            main.insert(s.place, routes.len())
+            routes.push(deadvein.globe.Route { to: spot(e, s.place), flow, cut, main: true, beat: (s.place % 7).to_f64() * 0.31 })
+        }
+    }
+    let seen: std.Set<u64> = std.Set.new()
+    for a in e.book.apps { for s in a.servers { if s.place > 0 && s.open > 0 && !main.contains(s.place) && seen.insert(s.place) { routes.push(deadvein.globe.Route { to: spot(e, s.place), flow: 0.0, cut: false, main: false, beat: 0.0 }) } } }
+    u.eye = deadvein.globe.eased(u.eye, want, if u.still { 1.0 } else { 1.0 - (0.0 - dt * 3.2).exp() })
+    u.globe.begin(cols, rows)
+    deadvein.globe.draw(mut u.globe, e.atlas.raw.view_of()[0..8100], u.eye, e.home, routes, u.seconds())
+    u.globe.show(mut g, x, y, if u.still { 1.0 } else { std.num.min(u.seconds() * 1.6, 1.0) })
+}
+
+struct Pen { x: u64, y: u64, w: u64, end: u64 }
+
+fn Pen.pair(mut p: Pen, mut g: deadvein.grid.Grid, name: str, value: str) {
+    if p.y >= p.end || value.is_empty() { return }
+    let _ = g.gray(p.x, p.y, 10, name)
+    for l in deadvein.rows.wrap(value, low(p.w, 10)) {
+        if p.y >= p.end { return }
+        let _ = g.text(p.x + 10, p.y, low(p.w, 10), l)
+        p.y += 1
+    }
+}
+
+fn Pen.words(mut p: Pen, mut g: deadvein.grid.Grid, s: str, ink: deadvein.grid.Ink) {
+    for l in deadvein.rows.wrap(s, p.w) {
+        if p.y >= p.end { return }
+        let _ = g.write(p.x, p.y, p.w, l, ink, false)
+        p.y += 1
+    }
+}
+
+fn Pen.gap(mut p: Pen) { p.y += 1 }
+
+fn how_named(h: deadvein.names.How) -> str {
+    match h {
+        .None => "",
+        .Lookup => "a reverse lookup",
+        .Dns => "a DNS answer",
+        .Tls => "the connection itself",
+    }
+}
+
+fn signed_by(e: deadvein.engine.Engine, path: str) -> str {
+    let who = e.signed.lookup(path) ?? ""
+    if who == "nobody" { "nobody signed it" } else if who.is_empty() { "" } else { who }
+}
+
+fn draw_details(mut g: deadvein.grid.Grid, u: Ui, e: deadvein.engine.Engine, x: u64, y: u64, w: u64, h: u64) {
+    let i = match u.row() {
+        .Some(k) => k,
+        .None => return,
+    }
+    let r = u.rows[i]
+    let p = Pen { x, y, w, end: y + h }
+    let title = if r.server == deadvein.rows.NONE || r.tail.is_empty() { r.name.clone() } else { r.tail.clone() }
+    let at = g.bold(x, p.y, w, title)
+    if r.denied > 0 && e.gate == deadvein.engine.Gate.Open && r.denied >= std.num.max(r.kids, 1) && at + 6 < x + w { let _ = g.stamp(at + 2, p.y, "cut") }
+    p.gap()
+    if r.server != deadvein.rows.NONE {
+        let a = e.book.apps[r.app]
+        let s = a.servers[r.server]
+        p.pair(mut g, "app", a.name)
+        p.pair(mut g, "where", deadvein.rows.place_name(e.atlas, s))
+        if s.addr != deadvein.ip.four(0) { p.pair(mut g, "address", deadvein.ip.show(s.addr)) }
+        if s.port > 0 { p.pair(mut g, "port", "${s.port} ${if s.tcp { "tcp" } else { "udp" }}${if s.inward { ", came in" } else { "" }}") }
+        p.pair(mut g, "name from", how_named(s.how))
+        p.pair(mut g, "sent", deadvein.rows.size(s.out))
+        p.pair(mut g, "received", deadvein.rows.size(s.coming))
+        if s.rtt > 0.0 { p.pair(mut g, "delay", "${s.rtt.round().to_u64()} ms") }
+        p.pair(mut g, "rule", e.reason(s.doom))
+        if s.how == deadvein.names.How.Lookup && p.y + 3 < p.end {
+            p.gap()
+            p.words(mut g, "a reverse lookup often names the hosting company.", .Gray)
+        }
+        return
+    }
+    if r.app != deadvein.rows.NONE {
+        let a = e.book.apps[r.app]
+        if !a.path.is_empty() && !a.path.starts_with("/Applications/") { p.pair(mut g, "file", deadvein.disk.short(e.s.home, a.path)) }
+        p.pair(mut g, "signed by", signed_by(e, a.path))
+        p.pair(mut g, "through", a.via)
+    }
+    p.pair(mut g, "sent", deadvein.rows.size(r.sum_out))
+    p.pair(mut g, "received", deadvein.rows.size(r.sum_in))
+    let places = std.num.max(r.places.len(), 1)
+    let tail = if u.group == deadvein.rows.Group.Country || r.places.len() == 0 { "" } else if places == 1 { " in ${e.atlas.places[r.places[0]].name}" } else { " in $places countries" }
+    p.pair(mut g, if u.group == deadvein.rows.Group.Site { "used by" } else { "to" }, "${deadvein.rows.count(r.kids, if u.group == deadvein.rows.Group.Site { "app" } else { "server" }, if u.group == deadvein.rows.Group.Site { "apps" } else { "servers" })}$tail")
+    if r.app != deadvein.rows.NONE {
+        for k in e.shelf.rules { if k.live(e.profile, e.now) && k.app != "*" && deadvein.rules.lower(k.app) == deadvein.rules.lower(r.name) { p.pair(mut g, deadvein.rules.verb_word(k.verb), deadvein.rules.place_words(k.to)) } }
+        if deadvein.known.note(e.book.apps[r.app].name) is .Some(n) {
+            p.gap()
+            p.words(mut g, "${n.what}. without it, ${n.loss}.", .Gray)
+        }
+    }
+}
+
+fn draw_rules(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, x: u64, y: u64, w: u64, h: u64) {
+    u.list_y = y + 1
+    u.list_h = low(h, 1)
+    if e.shelf.rules.len() == 0 {
+        let _ = g.bold(x, y, w, "nothing is denied.")
+        let _ = g.gray(x, y + 1, w, "press d on an app or a server in traffic, or n here to type a rule.")
+        if h >= 14 && w >= 60 {
+            u.vein.begin(44, 11)
+            let t = u.seconds()
+            deadvein.vein.draw(mut u.vein, deadvein.vein.Flow { before: t * 0.55 }, t)
+            u.vein.show(mut g, x, y + 3, 1.0)
+        }
+        return
+    }
+    let used_x = x + low(w, 18)
+    let wide = w >= 76
+    let app_w = if wide { 24u64 } else { std.num.max(w / 3, 10) }
+    let _ = g.gray(x + 2, y, 8, "rule")
+    let _ = g.gray(x + 10, y, 8, "app")
+    let _ = g.gray(x + 10 + app_w, y, 10, "server")
+    if wide { let _ = g.gray(used_x, y, 12, "last used") }
+    u.pick = std.num.min(u.pick, e.shelf.rules.len() - 1)
+    if u.pick < u.off { u.off = u.pick }
+    if u.pick >= u.off + u.list_h { u.off = u.pick + 1 - u.list_h }
+    for k in 0..u.list_h {
+        let i = u.off + k
+        if i >= e.shelf.rules.len() { break }
+        let r = e.shelf.rules[i]
+        let yy = y + 1 + k
+        let live = r.live(e.profile, e.now)
+        if i == u.pick {
+            g.tint(x, yy, w, .Row)
+            let _ = g.write(x, yy, 1, "▸", .Red, false)
+        }
+        let _ = g.write(x + 2, yy, 6, deadvein.rules.verb_word(r.verb), if !live { .Faint } else if r.verb == deadvein.rules.Verb.Deny { .Red } else { .Text }, live)
+        let ink: deadvein.grid.Ink = if live { .Text } else { .Gray }
+        let _ = g.write(x + 10, yy, app_w - 2, if r.app == "*" { "any app" } else { deadvein.disk.short(e.s.home, r.app) }, ink, false)
+        let to = deadvein.rules.place_words(r.to)
+        if r.low > 0 { to.push(" port ${r.port_text()}") }
+        if r.proto > 0 { to.push(if r.proto == 6 { " tcp" } else { " udp" }) }
+        if r.way > 0 { to.push(if r.way == 1 { ", going out" } else { ", coming in" }) }
+        let sx = x + 10 + app_w
+        let end = g.write(sx, yy, low(if wide { used_x - 2 } else { x + w }, sx), to, ink, false)
+        let more: Vec<str> = []
+        if !r.on { more.push("off") }
+        if !r.profile.is_empty() { more.push("${r.profile} only") }
+        if r.until > 0 { more.push("until ${if r.until - e.now > 86400 { deadvein.rows.count(((r.until - e.now) / 86400).to_u64(), "day", "days") } else { "${std.num.max((r.until - e.now) / 60, 1)} min" }} from now") }
+        if r.brief { more.push("until deadvein closes") }
+        let limit = if wide { used_x - 2 } else { x + w }
+        if more.len() > 0 && end + 6 < limit { let _ = g.gray(end + 2, yy, limit - end - 2, std.text.join(more, ", ")) }
+        if wide && r.uses > 0 { let _ = g.gray(used_x, yy, 18, "${deadvein.rows.ago(e.now - r.last)}") }
+    }
+}
+
+struct Shown { name: str, url: str, about: str, block: u64 }
+
+fn list_rows(e: deadvein.engine.Engine) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    for k in deadvein.lists.known() {
+        let at = deadvein.rows.NONE
+        for i in 0..e.blocks.len() { if e.blocks[i].name == k.name { at = i } }
+        out.push(Shown { name: k.name.clone(), url: k.url.clone(), about: k.about.clone(), block: at })
+    }
+    for i in 0..e.blocks.len() {
+        let mine = true
+        for k in deadvein.lists.known() { if k.name == e.blocks[i].name { mine = false } }
+        if mine { out.push(Shown { name: e.blocks[i].name.clone(), url: e.blocks[i].url.clone(), about: e.blocks[i].url.clone(), block: i }) }
+    }
+    out
+}
+
+fn draw_lists(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, x: u64, y: u64, w: u64, h: u64) {
+    let all = list_rows(e)
+    u.list_y = y + 1
+    u.list_h = low(h, 1)
+    u.pick = std.num.min(u.pick, low(all.len(), 1))
+    let _ = g.gray(x + 6, y, 8, "list")
+    let _ = g.gray(x + 24, y, 8, "blocks")
+    let wide = w >= 84
+    if wide {
+        g.before(x + w - 32, y, 10, "servers", .Gray, false)
+        let _ = g.gray(x + w - 28, y, 10, "updated")
+        g.before(x + w, y, 8, "cuts", .Gray, false)
+    }
+    for i in 0..std.num.min(all.len(), u.list_h) {
+        let s = all[i]
+        let yy = y + 1 + i
+        if i == u.pick {
+            g.tint(x, yy, w, .Row)
+            let _ = g.write(x, yy, 1, "▸", .Red, false)
+        }
+        let known = s.block != deadvein.rows.NONE
+        let on = known && e.blocks[s.block].on
+        let _ = g.write(x + 2, yy, 3, if on { "on" } else { "off" }, if on { .Red } else { .Faint }, on)
+        let _ = g.write(x + 6, yy, 17, s.name, if on { .Text } else { .Gray }, false)
+        let _ = g.gray(x + 24, yy, if wide { w - 24 - 43 } else { w - 24 }, if known && !e.blocks[s.block].trouble.is_empty() { e.blocks[s.block].trouble.clone() } else { s.about.clone() })
+        if !known || !wide { continue }
+        let b = e.blocks[s.block]
+        g.before(x + w - 32, yy, 10, deadvein.rows.grouped(if e.s.demo { [88402u64, 3512, 1770][std.num.min(i, 2)] } else { b.count() }), if on { .Text } else { .Gray }, false)
+        if b.at > 0 { let _ = g.gray(x + w - 28, yy, 16, deadvein.rows.ago(e.now - b.at)) }
+        g.before(x + w, yy, 8, if b.hits == 0 { "" } else { deadvein.rows.grouped(b.hits) }, if on { .Text } else { .Gray }, false)
+    }
+}
+
+fn draw_log(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, x: u64, y: u64, w: u64, h: u64) needs { deadvein.mac.Sys } {
+    u.list_y = y
+    u.list_h = h
+    let n = e.log.len()
+    if n == 0 {
+        let _ = g.gray(x, y, w, "nothing has happened yet.")
+        return
+    }
+    u.off = std.num.min(u.off, low(n, h))
+    for k in 0..h {
+        if u.off + k >= n { break }
+        let v = e.log[n - 1 - u.off - k]
+        let yy = y + k
+        let _ = g.gray(x, yy, 8, deadvein.mac.clock(v.at))
+        if v.kind == deadvein.engine.Kind.Say {
+            let _ = g.text(x + 11, yy, low(w, 11), v.why)
+            continue
+        }
+        let word = if v.kind == deadvein.engine.Kind.New { "new" } else if v.kind == deadvein.engine.Kind.Cut { "cut" } else { "leaks" }
+        let _ = g.write(x + 11, yy, 5, word, if v.kind == deadvein.engine.Kind.New { .Gray } else { .Red }, v.kind != deadvein.engine.Kind.New)
+        let end = g.text(x + 18, yy, std.num.min(24, low(w, 18)), v.app)
+        let _ = g.gray(end + 1, yy, 2, "to")
+        end = g.text(end + 4, yy, low(x + w, end + 4), v.server)
+        let more: Vec<str> = []
+        if !v.place.is_empty() { more.push(v.place.clone()) }
+        if v.times > 1 { more.push("${v.times} times") }
+        if v.kind == deadvein.engine.Kind.Leak { more.push("macOS is still letting it through") } else if !v.why.is_empty() { more.push(v.why.clone()) }
+        if more.len() > 0 && end + 8 < x + w { let _ = g.gray(end + 2, yy, x + w - end - 2, std.text.join(more, "  ")) }
+    }
+}
+
+const KEYS: str = "↑ ↓|move
+space|open or close
+enter|details, on a narrow screen
+d|deny
+a|allow
+/|find
+g|group by app, server or country
+s|sort by busy, sent, received or name
+b|start or stop blocking
+m|ask about new servers, or stay quiet
+p|switch profile
+z|undo the last rule
+tab|next page
+q|quit"
+
+fn draw_help(mut g: deadvein.grid.Grid, e: deadvein.engine.Engine, x: u64, y: u64, w: u64, h: u64) {
+    let yy = y
+    for l in KEYS.lines() {
+        if yy >= y + h { return }
+        let p = l.split("|")
+        let _ = g.text(x, yy, 8, p[0])
+        let _ = g.gray(x + 9, yy, low(w, 9), p[1])
+        yy += 1
+    }
+    yy += 1
+    let all = "deadvein sees every connection without a password. to block one, it adds rules to macOS's own firewall, which needs your password. a new connection can send its first bytes before deadvein cuts it. every cut is lifted when deadvein closes."
+    for l in deadvein.rows.wrap(all, std.num.min(w, 76)) {
+        if yy >= y + h { return }
+        let _ = g.gray(x, yy, w, l)
+        yy += 1
+    }
+    if yy + 1 < y + h { let _ = g.gray(x, yy + 1, w, "rules live in ${deadvein.disk.short(e.s.home, e.rules_path())}") }
+}
+
+fn hints(u: Ui, blocking: bool) -> Vec<(str, str)> {
+    if u.page == Page.Traffic && !u.side { return [("space", "open"), ("enter", "details"), ("d", "deny"), if blocking { ("/", "find") } else { ("b", "block") }, ("?", "all keys")] }
+    match u.page {
+        .Traffic => if blocking { [("space", "open"), ("d", "deny"), ("a", "allow"), ("/", "find"), ("?", "all keys")] } else { [("space", "open"), ("d", "deny"), ("b", "start blocking"), ("/", "find"), ("?", "all keys")] },
+        .Rules => [("space", "on or off"), ("x", "remove"), ("n", "new"), ("z", "undo"), ("?", "all keys")],
+        .Lists => [("space", "on or off"), ("r", "update"), ("x", "remove"), ("?", "all keys")],
+        .Log => [("↑↓", "scroll"), ("?", "all keys")],
+        .Help => [("esc", "back")],
+        .Details => [("esc", "back"), ("d", "deny"), ("a", "allow")],
+    }
+}
+
+fn put_hints(mut g: deadvein.grid.Grid, x: u64, y: u64, end: u64, all: Vec<(str, str)>) {
+    let at = x
+    for h in all {
+        let size = deadvein.grid.cells(h.0) + deadvein.grid.cells(h.1) + 1
+        if at + size > end { break }
+        at = g.text(at, y, 10, h.0)
+        at = g.gray(at + 1, y, 24, h.1) + 3
+    }
+}
+
+fn draw_foot(mut g: deadvein.grid.Grid, u: Ui, blocking: bool, y: u64) {
+    let w = g.cols - 4
+    if u.line != Line.None {
+        let at = g.gray(2, y, 6, if u.line == Line.Find { "find" } else { "rule" })
+        let end = g.text(at + 1, y, low(w, 20), u.typed)
+        g.set(end, y, deadvein.grid.Cell { glyph: 9608, ink: .Red, back: .None, bold: false })
+        if u.line == Line.Rule && u.typed.is_empty() { let _ = g.gray(end + 2, y, low(w, end + 2), "deny Slack *.sentry.io") }
+        return
+    }
+    if !u.note.is_empty() && std.perf.now_ns() - u.note_at < 5000000000 {
+        let _ = g.write(2, y, w, u.note, if u.note_red { .Red } else { .Text }, false)
+        return
+    }
+    if !u.find.is_empty() && u.page == Page.Traffic {
+        let at = g.gray(2, y, 6, "find")
+        at = g.text(at + 1, y, 30, u.find)
+        put_hints(mut g, at + 3, y, 2 + w, [("esc", "clear"), ("d", "deny"), ("a", "allow")])
+        return
+    }
+    put_hints(mut g, 2, y, 2 + w, hints(u, blocking))
+}
+
+fn Sheet.rule(s: Sheet, deny: bool, now: i64) -> deadvein.rules.Rule {
+    let r = deadvein.rules.Rule { verb: if deny { .Deny } else { .Allow }, app: if s.whos[s.who] == "any app" { "*" } else { s.whos[s.who].clone() }, to: s.wheres[s.place].place.clone() }
+    if s.when == 1 { r.brief = true }
+    if s.when == 2 { r.until = now + 3600 }
+    if s.when == 3 { r.until = now + 86400 }
+    r
+}
+
+fn touched(e: deadvein.engine.Engine, r: deadvein.rules.Rule) -> u64 {
+    let n: u64 = 0
+    for a in e.book.apps { for s in a.servers { if s.open > 0 && r.fits(deadvein.book.case_of(a, s)) { n += s.open } } }
+    n
+}
+
+fn draw_sheet(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, s: Sheet, y: u64, h: u64) {
+    g.wipe(0, y, g.cols, h)
+    for x in 2..g.cols - 2 { g.set(x, y, deadvein.grid.Cell { glyph: 9472, ink: .Dried, back: .None, bold: false }) }
+    let t = u.seconds()
+    let vein = g.cols >= (if s.ask { 116u64 } else { 96u64 }) && h >= 11
+    let x: u64 = 2
+    if vein {
+        let cols: u64 = 40
+        let rows = std.num.min(h - 2, 10)
+        let speed = if s.deny || s.done == 0 { 0.55 } else { 1.7 }
+        let f = deadvein.vein.Flow { before: t * speed }
+        if s.done > 0 && s.deny {
+            let gone = (std.perf.now_ns() - s.done).to_f64() / 1000000000.0
+            let cut = (s.done - u.began).to_f64() / 1000000000.0 * speed
+            f = deadvein.vein.Flow { before: cut + 0.12 * gone, after: cut + gone * 1.1, cut_at: cut, clot: std.num.clamp(gone / 0.7, 0.05, 1.0) }
+        }
+        u.vein.begin(cols, rows)
+        deadvein.vein.draw(mut u.vein, f, t)
+        u.vein.show(mut g, 2, y + 2, 1.0)
+        x = 46
+    }
+    let w = g.cols - x - 2
+    let yy = y + 2
+    if s.done > 0 {
+        let _ = if s.deny { g.stamp(x, yy, "denied") } else { g.bold(x, yy, w, "allowed") }
+        let _ = g.text(x, yy + 2, w, "${s.whos[s.who]} to ${s.wheres[s.place].label}, ${WHEN[s.when]}")
+        if s.deny && e.gate != deadvein.engine.Gate.Open { let _ = g.gray(x, yy + 3, w, "nothing is blocked until you press b.") }
+        return
+    }
+    if s.ask {
+        for l in deadvein.rows.wrap(s.heading, w) {
+            let _ = g.bold(x, yy, w, l)
+            yy += 1
+        }
+        yy += 1
+    }
+    if s.ask && s.part != 0 { x -= 2 }
+    let at = if s.ask { x } else { g.write(x, yy, 6, if s.deny { "deny" } else { "allow" }, if s.deny { .Red } else { .Text }, true) + 1 }
+    let parts: Vec<str> = [s.whos[s.who].clone(), s.wheres[s.place].label.clone(), WHEN[s.when].clone()]
+    for k in 0u64..3u64 {
+        let word = if k == 1 { "to " } else { "" }
+        let size = deadvein.grid.cells(parts[k]) + 4
+        if at + size + word.len() > x + w && at > x {
+            at = x
+            yy += 1
+        }
+        if !word.is_empty() { at = g.gray(at, yy, 3, word) }
+        if k == s.part {
+            g.tint(at, yy, size, .Row)
+            let _ = g.write(at, yy, 1, "‹", .Red, false)
+            let _ = g.write(at + size - 1, yy, 1, "›", .Red, false)
+        }
+        let _ = g.write(at + 2, yy, w, parts[k], .Text, k == s.part)
+        at += size + 1
+    }
+    if s.ask && s.part != 0 { x += 2 }
+    yy += 2
+    let r = s.rule(s.deny, e.now)
+    let n = touched(e, r)
+    let _ = g.gray(x, yy, w, if s.ask { if e.gate == deadvein.engine.Gate.Open { "it waits until you answer." } else { "it isn't held, because deadvein is only watching." } } else if n == 0 { "no open connection matches." } else if s.deny { "${deadvein.rows.count(n, "open connection stops", "open connections stop")}." } else { "${deadvein.rows.count(n, "open connection matches", "open connections match")}." })
+    yy += 1
+    if s.deny && r.app != "*" { if deadvein.known.note(s.whos[s.who]) is .Some(k) { for l in deadvein.rows.wrap("without it, ${k.loss}.", w) {
+        let _ = g.red(x, yy, w, l)
+        yy += 1
+    } } }
+    yy += 1
+    if s.ask {
+        put_hints(mut g, x, yy, x + w, [("a", "allow"), ("d", "deny"), ("←→", "part"), ("↑↓", "change"), ("esc", "allow for now")])
+    } else {
+        put_hints(mut g, x, yy, x + w, [("enter", if s.deny { "deny" } else { "allow" }), ("←→", "part"), ("↑↓", "change"), ("esc", "leave")])
+    }
+}
+
+fn draw_unlock(mut g: deadvein.grid.Grid, u: Ui, y: u64, h: u64) {
+    g.wipe(0, y, g.cols, h)
+    for x in 2..g.cols - 2 { g.set(x, y, deadvein.grid.Cell { glyph: 9472, ink: .Dried, back: .None, bold: false }) }
+    let w = std.num.min(g.cols - 4, 72)
+    let yy = y + 2
+    let _ = g.bold(2, yy, w, if u.refused { "macOS didn't accept that password." } else { "blocking needs your Mac password." })
+    yy += 1
+    for l in deadvein.rows.wrap("deadvein adds its cuts to macOS's own firewall and lifts all of them when it closes. nothing else on your Mac changes.", w) {
+        let _ = g.gray(2, yy, w, l)
+        yy += 1
+    }
+    put_hints(mut g, 2, yy + 1, 2 + w, [("enter", "type password"), ("esc", "only watch")])
+}
+
+fn draw(mut g: deadvein.grid.Grid, mut u: Ui, e: deadvein.engine.Engine, size: deadvein.term.Size, dt: f64) needs { deadvein.mac.Sys } {
+    g.begin(size)
+    let c = size.cols
+    let r = size.rows
+    if c < 40 || r < 10 {
+        let _ = g.text(0, 0, c, "deadvein needs 40 by 10")
+        return
+    }
+    let tall = r >= 20
+    let head: u64 = if tall { 1 } else { 0 }
+    let foot = if tall { r - 2 } else { r - 1 }
+    draw_head(mut g, mut u, e, head)
+    let top = head + 2
+    u.side = c >= 104 && r >= 24
+    let asked = if u.sheet is .Some(s) { s.ask } else { false }
+    let sheet_h: u64 = if u.sheet.is_some() { if c >= (if asked { 116u64 } else { 96u64 }) && r >= 28 { 13 } else { 10 } } else if u.unlock { 8 } else { 0 }
+    let base = if sheet_h > 0 { r - sheet_h } else { foot - 1 }
+    if u.page == Page.Traffic {
+        let side = u.side
+        let rw = if side { std.num.clamp(c * 27 / 100, 34, 54) } else { 0 }
+        let lw = if side { c - rw - 8 } else { c - 4 }
+        let flow_h: u64 = if sheet_h > 0 { 0 } else if r >= 38 { 8 } else if r >= 26 { 6 } else if r >= 20 { 4 } else { 0 }
+        let list_end = if flow_h > 0 { base - flow_h - 1 } else { base }
+        draw_list(mut g, mut u, e, 2, top, lw, low(list_end, top))
+        if flow_h > 0 { draw_flow(mut g, mut u, e, 2, base - flow_h, lw, flow_h) }
+        if side {
+            let rx = c - rw - 2
+            let space = base - top
+            let rows = std.num.min(rw / 2, low(foot - 1 - top, 13))
+            if rows >= 8 {
+                draw_globe(mut g, mut u, e, rx + (rw - rows * 2) / 2, top - 1, rows * 2, rows, dt)
+                draw_details(mut g, u, e, rx, top + rows, rw, low(space, rows))
+            } else { draw_details(mut g, u, e, rx, top, rw, space) }
+        }
+    }
+    if u.page == Page.Rules { draw_rules(mut g, mut u, e, 2, top, c - 4, base - top) }
+    if u.page == Page.Lists { draw_lists(mut g, mut u, e, 2, top, c - 4, base - top) }
+    if u.page == Page.Details { draw_details(mut g, u, e, 2, top, std.num.min(c - 4, 76), base - top) }
+    if u.page == Page.Log { draw_log(mut g, mut u, e, 2, top, c - 4, base - top) }
+    if u.page == Page.Help { draw_help(mut g, e, 2, top, c - 4, base - top) }
+    if u.sheet is .Some(s) { draw_sheet(mut g, mut u, e, s, r - sheet_h, sheet_h) } else if u.unlock { draw_unlock(mut g, u, r - sheet_h, sheet_h) } else { draw_foot(mut g, u, e.gate == deadvein.engine.Gate.Open, foot) }
+}
+
+fn wheres_for(e: deadvein.engine.Engine, app: u64, server: u64) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let any = Choice { label: "anywhere", place: .Any }
+    if server != deadvein.rows.NONE {
+        let s = e.book.apps[app].servers[server]
+        if s.name.is_empty() {
+            if s.addr != deadvein.ip.four(0) { out.push(Choice { label: s.key.clone(), place: .Net { net: deadvein.ip.Net { base: s.addr, bits: if s.addr.six { 128 } else { 32 } } } }) }
+        } else {
+            let site = deadvein.names.site(s.name)
+            out.push(Choice { label: s.name.clone(), place: .Host { name: s.name.clone() } })
+            out.push(Choice { label: "$site and below", place: .Site { name: site.clone() } })
+        }
+        out.push(any.clone())
+        return out
+    }
+    out.push(any.clone())
+    if app != deadvein.rows.NONE {
+        let seen: std.Set<str> = std.Set.new()
+        for s in e.book.apps[app].servers {
+            if s.name.is_empty() { continue }
+            let site = deadvein.names.site(s.name)
+            if seen.len() < 6 && seen.insert(site.clone()) { out.push(Choice { label: "$site and below", place: .Site { name: site.clone() } }) }
+        }
+        out.push(Choice { label: "the local network", place: .Local })
+    }
+    out
+}
+
+fn Ui.start_sheet(mut u: Ui, e: deadvein.engine.Engine, deny: bool) {
+    let i = match u.row() {
+        .Some(k) => k,
+        .None => return,
+    }
+    let r = u.rows[i].clone()
+    let s = Sheet { ask: false, deny, app: r.app, whos: [], wheres: [], who: 0, place: 0, when: 0, part: 1, began: std.perf.now_ns(), done: 0, heading: "" }
+    if r.app != deadvein.rows.NONE {
+        s.whos = [e.book.apps[r.app].name.clone(), "any app"]
+        s.wheres = wheres_for(e, r.app, r.server)
+    } else if u.group == deadvein.rows.Group.Site {
+        s.whos = ["any app"]
+        s.wheres = if deadvein.ip.parse(r.name) is .Some(a) { [Choice { label: r.name.clone(), place: .Net { net: deadvein.ip.Net { base: a, bits: if a.six { 128 } else { 32 } } } }] } else { [Choice { label: "${r.name} and below", place: .Site { name: r.name.clone() } }] }
+    } else {
+        u.tell("open ${r.name} and pick a server. deadvein has no rules for whole countries.", false)
+        return
+    }
+    u.sheet = .Some(move s)
+}
+
+fn Ui.next_ask(mut u: Ui, mut e: deadvein.engine.Engine) {
+    if u.sheet.is_some() || u.unlock || e.asks.len() == 0 { return }
+    let a = e.asks[0].app
+    let j = e.asks[0].server
+    let app = e.book.apps[a].name.clone()
+    let place = deadvein.rows.place_name(e.atlas, e.book.apps[a].servers[j])
+    let key = e.book.apps[a].servers[j].key.clone()
+    let s = Sheet { ask: true, deny: false, app: a, whos: [app.clone(), "any app"], wheres: wheres_for(e, a, j), who: 0, place: 0, when: 0, part: 1, began: std.perf.now_ns(), done: 0, heading: "$app wants to reach $key${if place.is_empty() || place == "unknown" { "" } else if place == "local network" { " on your network" } else { " in $place" }}" }
+    if s.wheres.len() > 2 { s.place = 1 }
+    u.sheet = .Some(move s)
+}
+
+fn Ui.answered(mut u: Ui, mut e: deadvein.engine.Engine) {
+    if e.asks.len() == 0 { return }
+    let app = e.book.apps[e.asks[0].app].name.clone()
+    let key = e.book.apps[e.asks[0].app].servers[e.asks[0].server].key.clone()
+    let same = deadvein.engine.pair(app, key)
+    e.seen.insert(same.clone())
+    let keep: Vec<deadvein.engine.Ask> = []
+    for x in e.asks { if deadvein.engine.pair(e.book.apps[x.app].name, e.book.apps[x.app].servers[x.server].key) != same { keep.push(x.clone()) } }
+    e.asks = keep
+}
+
+fn Ui.remember(mut u: Ui, e: deadvein.engine.Engine) {
+    u.before.push(e.shelf.rules.clone())
+    if u.before.len() > 30 { u.before.drop_front(1) }
+}
+
+fn Ui.apply(mut u: Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, s: Sheet, deny: bool) needs { std.sys.Fs } {
+    u.remember(e)
+    let _ = e.shelf.add(s.rule(deny, e.now))
+    let own = s.clone()
+    own.deny = deny
+    if s.ask { u.answered(mut e) }
+    if !e.save() { u.tell("couldn't write ${deadvein.disk.short(e.s.home, e.rules_path())}", true) }
+    e.changed()
+    e.command(desk)
+    own.done = std.perf.now_ns()
+    if u.still {
+        u.sheet = .None
+        u.tell("${if deny { "denied" } else { "allowed" }} ${own.whos[own.who]} to ${own.wheres[own.place].label}", deny)
+        if deny && e.gate == deadvein.engine.Gate.Shut { u.unlock = true }
+    } else { u.sheet = .Some(move own) }
+}
+
+fn Ui.settle_sheet(mut u: Ui, e: deadvein.engine.Engine) {
+    let over = false
+    let locked = false
+    if u.sheet is .Some(s) { if s.done > 0 && std.perf.now_ns() - s.done > 1700000000 {
+        over = true
+        locked = s.deny && e.gate == deadvein.engine.Gate.Shut
+    } }
+    if over {
+        u.sheet = .None
+        if locked { u.unlock = true }
+    }
+}
+
+fn Ui.sheet_key(mut u: Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, k: deadvein.term.Key) needs { std.sys.Fs } {
+    let s = match u.sheet {
+        .Some(x) => x.clone(),
+        .None => return,
+    }
+    if s.done > 0 {
+        s.done = 1
+        u.sheet = .Some(move s)
+        u.settle_sheet(e)
+        return
+    }
+    let sizes: [u64; 3] = [s.whos.len(), s.wheres.len(), 4]
+    let now: [u64; 3] = [s.who, s.place, s.when]
+    let step: u64 = 0
+    match k {
+        .Escape => {
+            if s.ask { u.answered(mut e) }
+            u.sheet = .None
+            e.command(desk)
+            return
+        }
+        .Left => s.part = (s.part + 2) % 3,
+        .Right => s.part = (s.part + 1) % 3,
+        .Tab => s.part = (s.part + 1) % 3,
+        .Up => step = sizes[s.part] - 1,
+        .Down => step = 1,
+        .Enter => if !s.ask {
+            u.apply(mut e, desk, s, s.deny)
+            return
+        },
+        .Char { c } => {
+            if s.ask && (c == 'a' || c == 'd') {
+                if std.perf.now_ns() - s.began < 400000000 { return }
+                u.apply(mut e, desk, s, c == 'd')
+                return
+            }
+            if c == ' ' { step = 1 }
+        }
+        _ => (),
+    }
+    if step > 0 {
+        let to = (now[s.part] + step) % sizes[s.part]
+        if s.part == 0 { s.who = to } else if s.part == 1 { s.place = to } else { s.when = to }
+    }
+    u.sheet = .Some(move s)
+}
+
+fn Ui.move_by(mut u: Ui, e: deadvein.engine.Engine, down: bool, n: u64) {
+    if u.page == Page.Traffic {
+        if u.rows.len() == 0 { return }
+        let at = u.row() ?? 0
+        let to = if down { std.num.min(at + n, u.rows.len() - 1) } else { low(at, n) }
+        u.cursor = u.rows[to].key.clone()
+        return
+    }
+    if u.page == Page.Log || u.page == Page.Help || u.page == Page.Details {
+        u.off = if down { u.off + n } else { low(u.off, n) }
+        return
+    }
+    u.pick = if down { u.pick + n } else { low(u.pick, n) }
+    let most = if u.page == Page.Rules { e.shelf.rules.len() } else { list_rows(e).len() }
+    u.pick = std.num.min(u.pick, low(most, 1))
+}
+
+fn Ui.toggle(mut u: Ui, e: deadvein.engine.Engine) {
+    let i = match u.row() {
+        .Some(k) => k,
+        .None => return,
+    }
+    let key = u.rows[i].key.clone()
+    if u.rows[i].depth == 1 { key = key.split("\t")[0].clone() }
+    if !u.open.remove(key) { u.open.insert(key.clone()) }
+    u.cursor = key
+    u.rebuild(e, false)
+}
+
+fn Ui.go(mut u: Ui, p: Page) {
+    u.page = p
+    u.pick = 0
+    u.off = 0
+}
+
+fn write_lists(e: deadvein.engine.Engine) needs { std.sys.Fs } {
+    if e.s.demo { return }
+    let all: Vec<(str, str, bool)> = []
+    for b in e.blocks { all.push((b.name.clone(), b.url.clone(), b.on)) }
+    let _ = deadvein.lists.save(e.s.home, all)
+}
+
+fn Ui.list_key(mut u: Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, c: u8) needs { std.sys.Fs } {
+    let all = list_rows(e)
+    if u.pick >= all.len() { return }
+    let s = all[u.pick].clone()
+    let k = s.block
+    let known = k != deadvein.rows.NONE
+    if c == ' ' {
+        if known {
+            e.blocks[k].on = !e.blocks[k].on
+            write_lists(e)
+            if e.blocks[k].on && e.blocks[k].count() == 0 && !e.s.demo { desk.with { mut d => d.chores.push(deadvein.engine.Chore { fetch: true, name: s.name.clone(), url: s.url.clone(), on: true }) } }
+            e.changed()
+            e.command(desk)
+            return
+        }
+        e.blocks.push(deadvein.lists.empty(s.name, s.url, true))
+        e.blocks[e.blocks.len() - 1].trouble = "downloading"
+        write_lists(e)
+        desk.with { mut d => d.chores.push(deadvein.engine.Chore { fetch: true, name: s.name.clone(), url: s.url.clone(), on: true }) }
+    }
+    if c == 'r' && !e.s.demo {
+        for b in e.blocks { desk.with { mut d => d.chores.push(deadvein.engine.Chore { fetch: true, name: b.name.clone(), url: b.url.clone(), on: b.on }) } }
+        u.tell(if e.blocks.len() == 0 { "turn a list on first" } else { "downloading" }, false)
+    }
+    if c == 'x' && known {
+        let gone = e.blocks.remove(k) catch { std.NotFound { .. } => return }
+        write_lists(e)
+        e.changed()
+        e.command(desk)
+        u.tell("removed ${gone.name}", false)
+    }
+}
+
+fn Ui.rule_key(mut u: Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, c: u8) needs { std.sys.Fs } {
+    if c == 'n' {
+        u.line = .Rule
+        u.typed = ""
+        return
+    }
+    if u.pick >= e.shelf.rules.len() || (c != ' ' && c != 'x') { return }
+    u.remember(e)
+    if c == ' ' { e.shelf.rules[u.pick].on = !e.shelf.rules[u.pick].on }
+    if c == 'x' {
+        let id = e.shelf.rules[u.pick].id
+        if e.shelf.remove(id) is .Some(r) { u.tell("removed ${r.line()}", false) }
+    }
+    if !e.save() { u.tell("couldn't write the rules file", true) }
+    e.changed()
+    e.command(desk)
+}
+
+fn Ui.type_key(mut u: Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, k: deadvein.term.Key) needs { std.sys.Fs } {
+    match k {
+        .Escape => {
+            if u.line == Line.Find { u.find = "" }
+            u.line = .None
+        }
+        .Enter => {
+            if u.line == Line.Rule {
+                match deadvein.rules.read(deadvein.rules.words(u.typed), e.now) {
+                    .Good { rule } => {
+                        u.remember(e)
+                        let _ = e.shelf.add(rule)
+                        if !e.save() { u.tell("couldn't write the rules file", true) }
+                        e.changed()
+                        e.command(desk)
+                    }
+                    .Bad { why } => {
+                        u.tell(why, true)
+                        return
+                    }
+                }
+            }
+            u.line = .None
+        }
+        .Delete => {
+            let n = u.typed.len()
+            if n > 0 { u.typed = u.typed[0..std.text.floor_char_boundary(u.typed, n - 1)].clone() }
+        }
+        .Up => u.move_by(e, false, 1),
+        .Down => u.move_by(e, true, 1),
+        .Char { c } => if u.typed.len() < 200 { u.typed.push_byte(c) },
+        _ => (),
+    }
+    if u.line == Line.Find {
+        u.find = u.typed.clone()
+        u.rebuild(e, false)
+    }
+    if k == deadvein.term.Key.Escape { u.rebuild(e, false) }
+}
+
+fn Ui.press(mut u: Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, k: deadvein.term.Key) needs { std.sys.Fs } {
+    u.key_at = std.perf.now_ns()
+    if k == deadvein.term.Key.Gone {
+        u.quit = true
+        return
+    }
+    if k is .Focus { on } {
+        u.focus = on
+        return
+    }
+    if u.line != Line.None {
+        u.type_key(mut e, desk, k)
+        return
+    }
+    if u.sheet.is_some() {
+        let shown = if u.sheet is .Some(s) { s.done > 0 } else { false }
+        u.sheet_key(mut e, desk, k)
+        if k is .Char { c: 'q' } { if shown { u.unlock = false } }
+        if !shown || u.unlock || k == deadvein.term.Key.Enter || k == deadvein.term.Key.Escape { return }
+    }
+    if u.unlock {
+        if k == deadvein.term.Key.Escape || k is .Char { c: 'q' } { u.unlock = false }
+        return
+    }
+    u.note = ""
+    match k {
+        .Up => u.move_by(e, false, 1),
+        .Down => u.move_by(e, true, 1),
+        .PageUp => u.move_by(e, false, std.num.max(u.list_h, 1)),
+        .PageDown => u.move_by(e, true, std.num.max(u.list_h, 1)),
+        .Top => u.move_by(e, false, 1000000),
+        .Bottom => u.move_by(e, true, 1000000),
+        .Wheel { up, x: _, y: _ } => u.move_by(e, !up, 3),
+        .Tab => u.go(if u.page == Page.Traffic { .Rules } else if u.page == Page.Rules { .Lists } else if u.page == Page.Lists { .Log } else { .Traffic }),
+        .Back => u.go(if u.page == Page.Traffic { .Log } else if u.page == Page.Log { .Lists } else if u.page == Page.Lists { .Rules } else { .Traffic }),
+        .Right => if u.page == Page.Traffic { if u.row() is .Some(i) { if u.rows[i].depth == 0 && !u.rows[i].shown { u.toggle(e) } } },
+        .Left => if u.page == Page.Traffic { if u.row() is .Some(i) { if u.rows[i].depth == 1 || u.rows[i].shown { u.toggle(e) } } },
+        .Enter => if u.page == Page.Traffic { if u.side { u.toggle(e) } else { u.go(.Details) } },
+        .Escape => {
+            if u.page != Page.Traffic { u.go(.Traffic) } else if !u.find.is_empty() {
+                u.find = ""
+                u.rebuild(e, false)
+            }
+        }
+        .Click { x, y } => {
+            for t in u.tabs.clone() { if x >= t.0 && x < t.1 && y <= 1 { u.go(t.2) } }
+            if y >= u.list_y && y < u.list_y + u.list_h {
+                let i = y - u.list_y
+                if u.page == Page.Traffic && u.top + i < u.rows.len() {
+                    let key = u.rows[u.top + i].key.clone()
+                    if key == u.cursor { u.toggle(e) } else { u.cursor = key }
+                } else if u.page == Page.Rules || u.page == Page.Lists { u.pick = u.off + i }
+            }
+        }
+        .Char { c } => u.letter(mut e, desk, c),
+        _ => (),
+    }
+}
+
+fn Ui.letter(mut u: Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, c: u8) needs { std.sys.Fs } {
+    if c == 'q' {
+        u.quit = true
+        return
+    }
+    if c == '?' || c == 'h' {
+        u.go(if u.page == Page.Help { .Traffic } else { .Help })
+        return
+    }
+    if c == 'j' || c == 'k' {
+        u.move_by(e, c == 'j', 1)
+        return
+    }
+    if c == 'z' {
+        let was = u.before.pop() catch { std.NotFound { .. } => {
+            u.tell("nothing to undo", false)
+            return
+        } }
+        e.shelf.rules = was
+        let _ = e.save()
+        e.changed()
+        e.command(desk)
+        u.tell("undone", false)
+        return
+    }
+    if c == 'b' {
+        if e.gate != deadvein.engine.Gate.Open {
+            u.unlock = true
+        } else if e.s.demo {
+            e.gate = .Shut
+            e.say("stopped blocking")
+        } else { desk.with { mut d => d.ask_shut = true } }
+        return
+    }
+    if c == 'm' {
+        e.asking = !e.asking
+        if !e.s.demo { let _ = deadvein.disk.write("${deadvein.disk.settings(e.s.home)}/mode", if e.asking { "ask\n" } else { "quiet\n" }) }
+        u.tell(if e.asking { "deadvein asks when an app reaches a new server" } else { "deadvein stays quiet about new servers" }, false)
+        return
+    }
+    if c == 'p' {
+        let all = e.shelf.profiles()
+        if all.len() == 0 {
+            u.tell("no profiles. add a [name] line to the rules file to make one", false)
+            return
+        }
+        let to = ""
+        if e.profile.is_empty() { to = all[0].clone() } else { for i in 0..all.len() { if all[i] == e.profile && i + 1 < all.len() { to = all[i + 1].clone() } } }
+        e.profile = to
+        e.changed()
+        e.command(desk)
+        u.tell(if e.profile.is_empty() { "no profile" } else { "${e.profile} profile" }, false)
+        return
+    }
+    if u.page == Page.Rules { u.rule_key(mut e, desk, c) }
+    if u.page == Page.Lists { u.list_key(mut e, desk, c) }
+    if (c == 'd' || c == 'a') && (u.page == Page.Traffic || u.page == Page.Details) { u.start_sheet(e, c == 'd') }
+    if u.page != Page.Traffic { return }
+    if c == ' ' { u.toggle(e) }
+    if c == '/' || c == 'f' {
+        u.line = .Find
+        u.typed = ""
+        u.find = ""
+    }
+    if c == 'g' {
+        u.group = if u.group == deadvein.rows.Group.App { .Site } else if u.group == deadvein.rows.Group.Site { .Country } else { .App }
+        u.top = 0
+        u.cursor = ""
+        u.rebuild(e, true)
+    }
+    if c == 's' {
+        u.sort = if u.sort == deadvein.rows.Sort.Busy { .Sent } else if u.sort == deadvein.rows.Sort.Sent { .Received } else if u.sort == deadvein.rows.Sort.Received { .Name } else { .Busy }
+        u.rebuild(e, true)
+        u.tell(if u.sort == deadvein.rows.Sort.Busy { "busiest first" } else if u.sort == deadvein.rows.Sort.Sent { "most sent first" } else if u.sort == deadvein.rows.Sort.Received { "most received first" } else { "by name" }, false)
+    }
+}
+
+fn unlock(mut u: Ui, mut e: deadvein.engine.Engine, mut t: deadvein.term.Term, mut g: deadvein.grid.Grid, desk: std.sync.Mutex<deadvein.engine.Desk>) needs { deadvein.mac.Sys, std.sys.Process } {
+    if e.s.demo {
+        e.gate = .Open
+        e.say("started blocking")
+        e.command(desk)
+        u.unlock = false
+        return
+    }
+    let tools = deadvein.gate.tools(e.s.home, e.s.real)
+    let ready = deadvein.tool.run([tools.sudo.clone(), "-n", "/usr/bin/true"], 10).code == 0
+    let ours = false
+    if !ready {
+        t.close()
+        deadvein.term.say("\n")
+        let code = deadvein.tool.attach([tools.sudo.clone(), "-v", "-p", "  password: "])
+        t.reopen()
+        t.drain()
+        g.forget()
+        if code != 0 {
+            u.refused = true
+            return
+        }
+        ours = true
+    }
+    u.unlock = false
+    u.refused = false
+    e.gate = .Opening
+    desk.with { mut d =>
+        d.ask_open = true
+        d.forget = ours
+        d.gate = .Opening
+    }
+}
+
+fn view(s: deadvein.engine.Setup, theme: deadvein.grid.Theme, still: bool, desk: std.sync.Mutex<deadvein.engine.Desk>, stop: std.sync.Atomic<u64>) needs { deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let e = deadvein.engine.open(s)
+    let t = deadvein.term.open()
+    let look = theme
+    if theme.colors != deadvein.grid.Colors.None { look.ground = t.ground() }
+    let g = deadvein.grid.Grid.new()
+    let feed = deadvein.tool.nobody()
+    deadvein.engine.start_feed(s, mut feed)
+    let now = std.perf.now_ns()
+    let u = Ui { page: .Traffic, group: .App, sort: .Busy, rows: [], order: deadvein.rows.Order.new(), cursor: "", top: 0, open: std.Set.new(), find: "", line: .None, typed: "", pick: 0, off: 0, sheet: .None, unlock: false, refused: false, note: "", note_red: false, note_at: 0, focus: true, eye: deadvein.globe.Spot { lat: e.home.lat, lon: e.home.lon - 70.0 }, globe: deadvein.dots.Dots.new(), vein: deadvein.dots.Dots.new(), plot: deadvein.dots.Dots.new(), still, began: now, last: now, key_at: 0, before: [], quit: false, side: false, list_y: 0, list_h: 0, tabs: [] }
+    if s.demo {
+        for _ in 0u64..150u64 { e.turn_demo(desk) }
+        u.rebuild(e, true)
+    }
+    let was = deadvein.term.Size { rows: 0, cols: 0 }
+    let files_at: u64 = 0
+    let settled: u64 = 0
+    let dirty = true
+    while !u.quit {
+        let start = std.perf.now_ns()
+        if e.poll(mut feed, desk) {
+            let quiet = low(start, u.key_at) > 4000000000
+            let settle = e.book.tick < 4 || (quiet && e.book.tick >= settled + 5)
+            if settle { settled = e.book.tick }
+            u.rebuild(e, settle)
+            dirty = true
+        }
+        if e.feed_over && low(start, files_at) >= 1000000000 { e.restart_feed(mut feed) }
+        let gate = e.gate
+        let said = e.log.len()
+        e.sync(desk)
+        e.hunt(desk)
+        if gate != e.gate {
+            dirty = true
+            if e.gate == deadvein.engine.Gate.Failed { u.tell("can't block. ${e.why}", true) }
+        }
+        if said != e.log.len() { dirty = true }
+        if low(start, files_at) >= 1000000000 {
+            files_at = start
+            e.reload()
+        }
+        if u.row() is .Some(i) { if u.rows[i].app != deadvein.rows.NONE { let _ = e.sign(e.book.apps[u.rows[i].app].path.clone(), desk) } }
+        u.next_ask(mut e)
+        u.settle_sheet(e)
+        let size = deadvein.term.size()
+        if size != was {
+            was = size
+            dirty = true
+        }
+        let moving = !still && u.focus && (u.sheet.is_some() || (u.page == Page.Rules && e.shelf.rules.len() == 0) || (u.page == Page.Traffic && size.cols >= 104 && size.rows >= 24))
+        if dirty || moving {
+            let dt = low(start, u.last).to_f64() / 1000000000.0
+            u.last = start
+            draw(mut g, mut u, e, size, std.num.min(dt, 0.25))
+            g.show(look)
+        }
+        dirty = false
+        if !u.note.is_empty() && low(start, u.note_at) >= 5000000000 {
+            u.note = ""
+            dirty = true
+        }
+        let spent = (std.perf.now_ns() - start) / 1000000
+        let pace: u64 = if moving { 66 } else if e.gate == deadvein.engine.Gate.Open { 90 } else { 200 }
+        let k = t.key(std.num.max(low(pace, spent), 4).to_i32())
+        while k != deadvein.term.Key.None && !u.quit {
+            dirty = true
+            if u.unlock && u.sheet.is_none() && k == deadvein.term.Key.Enter { unlock(mut u, mut e, mut t, mut g, desk) } else { u.press(mut e, desk, k) }
+            if t.keys.len() == 0 { break }
+            k = t.key(0)
+        }
+    }
+    t.close()
+    deadvein.tool.done(move feed)
+    e.keep()
+    stop.store(1, .Relaxed)
+    let until = std.perf.now_ns() + 8000000000
+    while std.perf.now_ns() < until {
+        let left = desk.with { mut d => d.left }
+        if left { break }
+        let _ = deadvein.mac.Sys.usleep(5000)
+    }
+    deadvein.mac.Sys.leave(0)
+}
+
+pub fn run(s: deadvein.engine.Setup, theme: deadvein.grid.Theme, still: bool) needs { deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let desk: std.sync.Mutex<deadvein.engine.Desk> = std.sync.Mutex.new(deadvein.engine.Desk.new())
+    defer { let _ = std.sync.Mutex.into_inner(move desk) }
+    let stop: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let _ = std.tasks.for_n_bounded(5, 5) { i =>
+        if i == 0 { view(s, theme, still, desk, stop) } else if i == 1 { deadvein.engine.keeper(s, desk, stop) } else if i == 2 { deadvein.engine.errands(s, desk, stop) } else { deadvein.engine.lookups(desk, stop) }
+        0u64
+    }
+}

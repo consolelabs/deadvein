@@ -1,0 +1,106 @@
+namespace deadvein.mac
+
+@repr(C)
+pub struct Mode { words: [u64; 9] }
+
+@repr(C)
+pub struct Window { rows: u16, cols: u16, x: u16, y: u16 }
+
+@repr(C)
+pub struct Wait { fd: i32, want: i16, got: i16 }
+
+@repr(C)
+pub struct Moment { sec: i32, min: i32, hour: i32, day: i32, month: i32, year: i32, weekday: i32, yearday: i32, summer: i32, pad: i32, offset: i64, zone: u64 }
+
+@repr(C)
+pub struct When { at: i64 }
+
+pub shareable extern service Sys {
+    fn usleep(us: u32) -> i32 = "usleep"
+    fn read(fd: i32, mut buf: [u8]) -> i64 = "read"
+    fn write(fd: i32, buf: [u8]) -> i64 = "write"
+    fn poll(mut one: Wait, count: u32, ms: i32) -> i32 = "poll"
+    fn window(fd: i32, code: u64, ...mut size: Window) -> i32 = "ioctl"
+    fn get_mode(fd: i32, mut mode: Mode) -> i32 = "tcgetattr"
+    fn set_mode(fd: i32, when: i32, mode: Mode) -> i32 = "tcsetattr"
+    fn make_raw(mut mode: Mode) = "cfmakeraw"
+    fn isatty(fd: i32) -> i32 = "isatty"
+    fn signal(number: i32, how: u64) -> u64 = "signal"
+    fn getuid() -> u32 = "getuid"
+    fn leave(code: i32) = "_exit"
+    fn user(uid: u32) -> u64 = "getpwuid"
+    fn strlen(at: u64) -> u64 = "strlen"
+    fn copy(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn local(when: When, mut out: Moment) -> u64 = "localtime_r"
+    fn path_of(pid: i32, @ptr mut out: [u8], bytes: u32) -> i32 = "proc_pidpath"
+    fn owner_of(pid: i32) -> i32 = "responsibility_get_pid_responsible_for_pid"
+    fn name_of(@ptr addr: [u8], bytes: u32, @ptr mut host: [u8], room: u32, port: u64, port_room: u32, flags: i32) -> i32 = "getnameinfo"
+}
+
+pub fn text_at(b: [u8], at: u64, most: u64) -> str {
+    let end = at
+    while end < at + most && end < b.len() && b[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(b[at..end])
+}
+
+pub fn path_of(pid: u32) -> str needs { Sys } {
+    let buf: Vec<u8> = std.Vec.filled(4096u64, 0u8)
+    if Sys.path_of(pid.to_i32(), mut buf, 4096) <= 0 { return "" }
+    text_at(buf, 0, 4096)
+}
+
+fn pointed(at: u64) -> str needs { Sys } {
+    if at == 0 { return "" }
+    let n = std.num.min(Sys.strlen(at), 4096)
+    let buf: Vec<u8> = std.Vec.filled(n + 1, 0u8)
+    let _ = Sys.copy(mut buf, at, n)
+    text_at(buf, 0, n)
+}
+
+pub fn home_of_user() -> str needs { Sys } {
+    let entry = Sys.user(Sys.getuid())
+    if entry == 0 { return "" }
+    let buf: Vec<u8> = std.Vec.filled(72u64, 0u8)
+    let _ = Sys.copy(mut buf, entry, 72)
+    pointed(std.bytes.load_u64_le(buf, 48))
+}
+
+pub fn local(at: i64) -> Moment needs { Sys } {
+    let m = Moment { sec: 0, min: 0, hour: 0, day: 1, month: 0, year: 70, weekday: 0, yearday: 0, summer: 0, pad: 0, offset: 0, zone: 0 }
+    let _ = Sys.local(When { at }, mut m)
+    m
+}
+
+fn two(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn clock(at: i64) -> str needs { Sys } {
+    let m = local(at)
+    "${two(m.hour)}:${two(m.min)}:${two(m.sec)}"
+}
+
+pub fn day(at: i64) -> str needs { Sys } {
+    let m = local(at)
+    "${m.year + 1900}-${two(m.month + 1)}-${two(m.day)}"
+}
+
+pub fn look_up(a: deadvein.ip.Addr) -> str needs { Sys } {
+    let s: std.bytes.Bytes = std.bytes.Bytes.with_capacity(28)
+    if a.six {
+        s.push_byte(28)
+        s.push_byte(30)
+        s.push_u16_be(0)
+        s.push_u32_be(0)
+        s.push_u64_be(a.hi)
+        s.push_u64_be(a.lo)
+        s.push_u32_be(0)
+    } else {
+        s.push_byte(16)
+        s.push_byte(2)
+        s.push_u16_be(0)
+        s.push_u32_be(a.lo.to_u32())
+        s.push_u64_be(0)
+    }
+    let host: Vec<u8> = std.Vec.filled(1025u64, 0u8)
+    if Sys.name_of(s.view_of(), s.len().to_u32(), mut host, 1025, 0, 0, 4) != 0 { return "" }
+    text_at(host, 0, 1025)
+}

@@ -1,0 +1,209 @@
+namespace deadvein.rows
+
+@derive(Copy, Eq)
+pub enum Group { App, Site, Country }
+
+@derive(Copy, Eq)
+pub enum Sort { Busy, Sent, Received, Name }
+
+pub const NONE: u64 = 999999999
+
+pub struct Row { key: str, depth: u64, name: str, tail: str, out: u64, coming: u64, sum_out: u64, sum_in: u64, busy: u64, place: u64, places: Vec<u64>, kids: u64, denied: u64, leaks: u64, open: u64, app: u64, server: u64, members: Vec<(u64, u64)>, shown: bool, near: bool }
+
+pub struct Order { ranks: Map<str, u64>, next: u64 }
+
+pub fn Order.new() -> Order { Order { ranks: Map.new(), next: 0 } }
+
+fn digits(n: u64, unit: u64) -> str {
+    let whole = n / unit
+    if whole >= 10 { return "$whole" }
+    let tenth = n * 10 / unit % 10
+    if tenth == 0 { "$whole" } else { "$whole.$tenth" }
+}
+
+pub fn size(n: u64) -> str {
+    if n < 1000 { return "$n B" }
+    if n < 999500 { return "${digits(n, 1000)} kB" }
+    if n < 999500000 { return "${digits(n, 1000000)} MB" }
+    if n < 999500000000 { return "${digits(n, 1000000000)} GB" }
+    "${digits(n, 1000000000000)} TB"
+}
+
+pub fn rate(n: u64) -> str { if n == 0 { "" } else { "${size(n)}/s" } }
+
+pub fn count(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${grouped(n)} $many" } }
+
+pub fn grouped(n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+pub fn ago(s: i64) -> str { if s < 60 { "just now" } else if s < 3600 { "${s / 60} min ago" } else if s < 86400 { "${s / 3600} h ago" } else if s < 172800 { "yesterday" } else { "${s / 86400} days ago" } }
+
+pub fn is_denied(f: deadvein.book.Fate) -> bool { f == deadvein.book.Fate.Cut || f == deadvein.book.Fate.Listed }
+
+pub fn place_name(a: deadvein.atlas.Atlas, s: deadvein.book.Server) -> str { if s.place > 0 { a.places[s.place].name.clone() } else if s.addr == deadvein.ip.four(0) { "" } else if deadvein.ip.reach(s.addr) != deadvein.ip.Reach.World { "local network" } else { "unknown" } }
+
+fn recent(ring: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for x in ring { n += x }
+    n
+}
+
+fn blank(key: str, name: str, depth: u64) -> Row { Row { key: key.clone(), depth, name: name.clone(), tail: "", out: 0, coming: 0, sum_out: 0, sum_in: 0, busy: 0, place: 0, places: [], kids: 0, denied: 0, leaks: 0, open: 0, app: NONE, server: NONE, members: [], shown: false, near: false } }
+
+fn value(r: Row, how: Sort) -> u64 {
+    match how {
+        .Busy => r.busy,
+        .Sent => r.sum_out,
+        .Received => r.sum_in,
+        .Name => 0,
+    }
+}
+
+fn sort(mut all: Vec<Row>, how: Sort) {
+    all.sort_by { a, b =>
+        let x = value(a, how)
+        let y = value(b, how)
+        if x == y { deadvein.rules.lower(a.name).cmp(deadvein.rules.lower(b.name)) } else { y.cmp(x) }
+    }
+}
+
+pub fn build(b: deadvein.book.Book, atlas: deadvein.atlas.Atlas, group: Group, how: Sort, find: str, open: std.Set<str>, mut order: Order, settle: bool) -> Vec<Row> {
+    let tops: Vec<Row> = []
+    let kids: Vec<Vec<Row>> = []
+    let at: Map<str, u64> = Map.new()
+    let want = deadvein.rules.lower(find.trim())
+    for i in 0..b.apps.len() {
+        let a = b.apps[i]
+        for j in 0..a.servers.len() {
+            let s = a.servers[j]
+            if s.open == 0 && s.out + s.coming == 0 { continue }
+            let place = place_name(atlas, s)
+            if !want.is_empty() && !deadvein.rules.lower(a.name).contains(want) && !s.key.contains(want) && !deadvein.rules.lower(place).contains(want) { continue }
+            let site = if s.name.is_empty() { s.key.clone() } else { deadvein.names.site(s.name) }
+            let (top, title) = match group {
+                .App => (a.key.clone(), a.name.clone()),
+                .Site => (site.clone(), site.clone()),
+                .Country => (place.clone(), if place.is_empty() { "unknown" } else { place.clone() }),
+            }
+            let k = tops.len()
+            if at.lookup(top) is .Some(x) { k = x } else {
+                at.insert(top.clone(), k)
+                let r = blank(top, title, 0)
+                if group == Group.App { r.app = i }
+                tops.push(move r)
+                kids.push([])
+            }
+            let busy = recent(s.past_out) + recent(s.past_in)
+            let one = blank("$top\t${a.key}\t${s.key}", if group == Group.App { s.key.clone() } else { a.name.clone() }, 1)
+            one.tail = if group == Group.App { "" } else { s.key.clone() }
+            one.out = s.out_rate
+            one.coming = s.in_rate
+            one.sum_out = s.out
+            one.sum_in = s.coming
+            one.busy = busy
+            one.place = s.place
+            one.near = s.place == 0 && place == "local network"
+            one.denied = if is_denied(s.doom.fate) { 1 } else { 0 }
+            one.leaks = s.leaks
+            one.open = s.open
+            one.app = i
+            one.server = j
+            one.members = [(i, j)]
+            tops[k].out += s.out_rate
+            tops[k].coming += s.in_rate
+            tops[k].sum_out += s.out
+            tops[k].sum_in += s.coming
+            tops[k].busy += busy
+            tops[k].kids += 1
+            tops[k].denied += one.denied
+            tops[k].leaks += s.leaks
+            tops[k].open += s.open
+            tops[k].members.push((i, j))
+            kids[k].push(move one)
+        }
+    }
+    if settle {
+        order.ranks = Map.new()
+        order.next = 0
+        let ranked = tops.clone()
+        sort(mut ranked, how)
+        for r in ranked {
+            order.ranks.insert(r.key.clone(), order.next)
+            order.next += 1
+        }
+        for list in kids {
+            let own = list.clone()
+            sort(mut own, how)
+            for r in own {
+                order.ranks.insert(r.key.clone(), order.next)
+                order.next += 1
+            }
+        }
+    }
+    for r in tops { if !order.ranks.contains(r.key) {
+        order.ranks.insert(r.key.clone(), order.next)
+        order.next += 1
+    } }
+    for list in kids { for r in list { if !order.ranks.contains(r.key) {
+        order.ranks.insert(r.key.clone(), order.next)
+        order.next += 1
+    } } }
+    for k in 0..tops.len() {
+        kids[k].sort_by { x, y => (order.ranks.lookup(x.key) ?? 0).cmp(order.ranks.lookup(y.key) ?? 0) }
+        let best: Vec<(u64, u64)> = []
+        for r in kids[k] {
+            let seen = false
+            for m in 0..best.len() { if best[m].0 == r.place {
+                best[m].1 += r.busy
+                seen = true
+            } }
+            if !seen { best.push((r.place, r.busy)) }
+            if r.near { tops[k].near = true }
+        }
+        best.sort_by { x, y => y.1.cmp(x.1) }
+        for p in best { if p.0 > 0 { tops[k].places.push(p.0) } }
+        if tops[k].places.len() > 0 { tops[k].place = tops[k].places[0] }
+    }
+    let line: Vec<u64> = []
+    for k in 0..tops.len() { line.push(k) }
+    line.sort_by { x, y => (order.ranks.lookup(tops[x].key) ?? 0).cmp(order.ranks.lookup(tops[y].key) ?? 0) }
+    let out: Vec<Row> = []
+    for k in line {
+        let r = tops[k].clone()
+        r.shown = open.contains(r.key) || !want.is_empty()
+        let more = r.shown
+        out.push(move r)
+        if more { for x in kids[k] { out.push(x.clone()) } }
+    }
+    out
+}
+
+pub fn past(b: deadvein.book.Book, r: Row, cells: u64) -> Vec<u64> {
+    let out: Vec<u64> = std.Vec.filled(cells, 0u64)
+    for m in r.members {
+        let ring = b.apps[m.0].servers[m.1].past_out
+        for k in 0..deadvein.book.PAST {
+            let from_old = ring[(b.head + 1 + k) % deadvein.book.PAST]
+            out[k * cells / deadvein.book.PAST] += from_old
+        }
+    }
+    out
+}
+
+pub fn wrap(s: str, room: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for w in s.split(" ") {
+        if !line.is_empty() && deadvein.grid.cells(line) + deadvein.grid.cells(w) + 1 > room { out.push(std.mem.replace(mut line, "")) }
+        line = if line.is_empty() { w.clone() } else { "$line $w" }
+    }
+    if !line.is_empty() { out.push(line) }
+    out
+}

@@ -1,0 +1,115 @@
+namespace deadvein.atlas
+
+const LAND: u64 = 8100
+
+pub struct Atlas { raw: Vec<u8>, starts4: Vec<u32>, marks4: u64, starts6: Vec<u64>, marks6: u64, places: Vec<Place> }
+
+pub struct Place { code: str, name: str, lat: f64, lon: f64 }
+
+fn starts(raw: [u8], mut at: u64, base: u64) -> Vec<u64> {
+    let count = std.bytes.load_u32_le(raw, at).to_u64()
+    let bytes = std.bytes.load_u32_le(raw, at + 4).to_u64()
+    at += 8
+    let end = at + bytes
+    let out: Vec<u64> = Vec.with_capacity(count)
+    let was = base
+    while at < end {
+        let gap: u64 = 0
+        let shift: u64 = 0
+        while raw[at] > 127 {
+            gap |= (raw[at] & 127).to_u64() << shift
+            shift += 7
+            at += 1
+        }
+        gap |= raw[at].to_u64() << shift
+        at += 1
+        was += gap
+        out.push(was)
+    }
+    out
+}
+
+fn places() -> Vec<Place> {
+    let out: Vec<Place> = [Place { code: "", name: "", lat: 0.0, lon: 0.0 }]
+    for row in PLACES.split("|") {
+        let part = row.split(",")
+        out.push(Place { code: part[0].clone(), name: part[1].clone(), lat: std.num.parse_f64(part[2]) ?? 0.0, lon: std.num.parse_f64(part[3]) ?? 0.0 })
+    }
+    out
+}
+
+pub fn open() -> Atlas {
+    let empty: Vec<u8> = []
+    let zipped = std.enc.base64_decode_vec(std.bytes.of_str(PACKED), .Standard) catch { std.Malformed { .. } => empty.clone() }
+    let raw = std.compress.deflate.inflate_zlib(zipped, std.compress.deflate.Options { max_out: RAW_BYTES }) catch { _ => empty.clone() }
+    if raw.len() != RAW_BYTES { return Atlas { raw: std.Vec.filled(LAND, 0u8), starts4: [], marks4: 0, starts6: [], marks6: 0, places: places() } }
+    let at = LAND
+    let wide = starts(raw, mut at, 0)
+    let four: Vec<u32> = Vec.with_capacity(wide.len())
+    for x in wide { four.push(x.to_u32()) }
+    let marks4 = at
+    at += four.len()
+    let six = starts(raw, mut at, 8192u64 << 24)
+    Atlas { raw, starts4: four, marks4, starts6: six, marks6: at, places: places() }
+}
+
+fn below(a: Atlas, unit: u32) -> u64 {
+    let low: u64 = 0
+    let high = a.starts4.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if a.starts4[mid] <= unit { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+fn below6(a: Atlas, unit: u64) -> u64 {
+    let low: u64 = 0
+    let high = a.starts6.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if a.starts6[mid] <= unit { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+pub fn Atlas.at(a: Atlas, x: deadvein.ip.Addr) -> u64 {
+    if deadvein.ip.reach(x) != deadvein.ip.Reach.World { return 0 }
+    let k = if x.six { below6(a, x.hi >> 24) } else { below(a, (x.lo >> 8).to_u32()) }
+    if k == 0 { return 0 }
+    let mark = a.raw[(if x.six { a.marks6 } else { a.marks4 }) + k - 1].to_u64()
+    if mark < a.places.len() { mark } else { 0 }
+}
+
+pub fn Atlas.find(a: Atlas, code: str) -> u64 {
+    for i in 1..a.places.len() { if a.places[i].code == code { return i } }
+    0
+}
+
+pub fn home_spot() -> deadvein.globe.Spot needs { std.sys.Fs } {
+    let far = deadvein.globe.Spot { lat: 48.0, lon: 11.0 }
+    let link = std.sys.Fs.resolve("/etc/localtime") catch { std.sys.IoError { .. } => return far }
+    let at = link.find("zoneinfo/") ?? link.len()
+    if at == link.len() { return far }
+    zone_spot(link[at + 9..link.len()].clone(), deadvein.disk.text("/usr/share/zoneinfo/zone.tab")) ?? far
+}
+
+fn degrees(s: str, whole: u64) -> f64 {
+    let n = std.num.parse_f64(s[1..1 + whole].clone()) ?? 0.0
+    let m = std.num.parse_f64(s[1 + whole..3 + whole].clone()) ?? 0.0
+    (n + m / 60.0) * (if s.starts_with("-") { -1.0 } else { 1.0 })
+}
+
+pub fn zone_spot(zone: str, table: str) -> Option<deadvein.globe.Spot> {
+    for row in table.lines() {
+        if row.starts_with("#") { continue }
+        let part = row.split("\t")
+        if part.len() < 3 || part[2] != zone { continue }
+        let b: [u8] = std.bytes.of_str(part[1])
+        let cut: u64 = 1
+        while cut < b.len() && b[cut] != '+' && b[cut] != '-' { cut += 1 }
+        if cut < 5 || part[1].len() < cut + 6 { return .None }
+        return .Some(deadvein.globe.Spot { lat: degrees(part[1][0..cut].clone(), 2), lon: degrees(part[1][cut..part[1].len()].clone(), 3) })
+    }
+    .None
+}

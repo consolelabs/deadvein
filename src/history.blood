@@ -1,0 +1,74 @@
+namespace deadvein.history
+
+pub struct Tally { app: str, server: str, place: str, out: u64, coming: u64 }
+
+fn safe(s: str) -> str { s.replace("\t", " ").replace("\n", " ") }
+
+fn folder(home: str) -> str { "${deadvein.disk.support(home)}/traffic" }
+
+pub fn parse(text: str) -> Vec<Tally> {
+    let out: Vec<Tally> = []
+    for l in text.lines() {
+        let p = l.split("\t")
+        if p.len() != 5 { continue }
+        out.push(Tally { app: p[0].clone(), server: p[1].clone(), place: p[2].clone(), out: std.num.parse_u64(p[3]) ?? 0, coming: std.num.parse_u64(p[4]) ?? 0 })
+    }
+    out
+}
+
+pub fn merge(all: Vec<Tally>, more: Vec<Tally>) -> Vec<Tally> {
+    let out = all.clone()
+    let at: Map<str, u64> = Map.new()
+    for i in 0..out.len() { at.insert("${out[i].app}\t${out[i].server}", i) }
+    for t in more {
+        let k = "${safe(t.app)}\t${safe(t.server)}"
+        if at.lookup(k) is .Some(i) {
+            out[i].out += t.out
+            out[i].coming += t.coming
+            if out[i].place.is_empty() { out[i].place = t.place.clone() }
+            continue
+        }
+        at.insert(k, out.len())
+        out.push(Tally { app: safe(t.app), server: safe(t.server), place: t.place.clone(), out: t.out, coming: t.coming })
+    }
+    out
+}
+
+pub fn text(all: Vec<Tally>) -> str {
+    let out = ""
+    for t in all { out.push("${t.app}\t${t.server}\t${t.place}\t${t.out}\t${t.coming}\n") }
+    out
+}
+
+pub fn add(home: str, day: str, more: Vec<Tally>) -> bool needs { std.sys.Fs } {
+    if more.len() == 0 { return true }
+    let path = "${folder(home)}/$day"
+    if !deadvein.disk.exists(path) && !deadvein.disk.write(path, "") { return false }
+    deadvein.disk.write(path, text(merge(parse(deadvein.disk.text(path)), more)))
+}
+
+pub fn days(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let all = std.sys.Fs.list(folder(home)) catch { std.sys.IoError { .. } => return out }
+    for e in all { if e.name.len() == 10 && e.name.split("-").len() == 3 { out.push(e.name.clone()) } }
+    out.sort()
+    out
+}
+
+pub fn read(home: str, last: u64) -> Vec<Tally> needs { std.sys.Fs } {
+    let all = days(home)
+    let out: Vec<Tally> = []
+    let from = if all.len() > last { all.len() - last } else { 0 }
+    for i in from..all.len() { out = merge(out, parse(deadvein.disk.text("${folder(home)}/${all[i]}"))) }
+    out
+}
+
+pub fn day_total(home: str, day: str) -> (u64, u64) needs { std.sys.Fs } {
+    let a: u64 = 0
+    let b: u64 = 0
+    for t in parse(deadvein.disk.text("${folder(home)}/$day")) {
+        a += t.out
+        b += t.coming
+    }
+    (a, b)
+}

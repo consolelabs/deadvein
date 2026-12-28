@@ -1,0 +1,5 @@
+namespace deadvein.kit
+
+pub fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(s) catch { std.sys.IoError { .. } => () } }
+
+pub fn complain(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("deadvein: $s") }

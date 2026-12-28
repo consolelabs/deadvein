@@ -1,0 +1,226 @@
+namespace deadvein.book
+
+pub const PAST: u64 = 60
+pub const LONG: u64 = 360
+
+@derive(Copy, Eq)
+pub enum Fate { Free, Kept, Cut, Listed, Ask }
+
+@derive(Copy)
+pub struct Doom { fate: Fate, id: u64 }
+
+pub struct Server { key: str, name: str, how: deadvein.names.How, addr: deadvein.ip.Addr, port: u64, tcp: bool, place: u64, open: u64, out: u64, coming: u64, out_rate: u64, in_rate: u64, rtt: f64, tick: u64, past_out: Vec<u64>, past_in: Vec<u64>, doom: Doom, leaks: u64, inward: bool, told_out: u64, told_in: u64, since: i64 }
+
+pub struct App { key: str, name: str, path: str, via: str, pids: Vec<u32>, servers: Vec<Server>, at: Map<str, u64>, out: u64, coming: u64, out_rate: u64, in_rate: u64, past_out: Vec<u64>, past_in: Vec<u64>, tick: u64 }
+
+pub struct Conn { app: u64, server: u64, pid: u32, flow: deadvein.feed.Flow, out: u64, coming: u64, own_out: u64, own_in: u64, tick: u64, inward: bool, rev: u64, doom: Doom, doomed: u64 }
+
+pub struct Fresh { app: u64, server: u64 }
+
+pub struct Book { apps: Vec<App>, at: Map<str, u64>, conns: Map<str, Conn>, tick: u64, head: u64, rev: u64, past_out: Vec<u64>, past_in: Vec<u64>, out: u64, coming: u64, out_rate: u64, in_rate: u64, pins: Map<deadvein.ip.Addr, u64> }
+
+fn zeros(n: u64) -> Vec<u64> { std.Vec.filled(n, 0u64) }
+
+pub fn Book.new() -> Book { Book { apps: [], at: Map.new(), conns: Map.new(), tick: 0, head: 0, rev: 1, past_out: [], past_in: [], out: 0, coming: 0, out_rate: 0, in_rate: 0, pins: Map.new() } }
+
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn Book.app(mut b: Book, w: deadvein.known.Who, pid: u32) -> u64 {
+    let i = b.apps.len()
+    if b.at.lookup(w.key) is .Some(x) { i = x } else {
+        b.at.insert(w.key.clone(), i)
+        b.apps.push(App { key: w.key.clone(), name: w.name.clone(), path: w.path.clone(), via: w.via.clone(), pids: [], servers: [], at: Map.new(), out: 0, coming: 0, out_rate: 0, in_rate: 0, past_out: zeros(PAST), past_in: zeros(PAST), tick: 0 })
+    }
+    if !b.apps[i].pids.contains(pid) { b.apps[i].pids.push(pid) }
+    if b.apps[i].via.is_empty() && !w.via.is_empty() { b.apps[i].via = w.via.clone() }
+    i
+}
+
+fn Book.server(mut b: Book, a: u64, key: str, name: str, how: deadvein.names.How, f: deadvein.feed.Flow, atlas: deadvein.atlas.Atlas, now: i64) -> (u64, bool) {
+    if b.apps[a].at.lookup(key) is .Some(j) { return (j, false) }
+    let j = b.apps[a].servers.len()
+    let place = b.pins.lookup(f.far) ?? atlas.at(f.far)
+    b.apps[a].at.insert(key.clone(), j)
+    b.apps[a].servers.push(Server { key: key.clone(), name: name.clone(), how, addr: f.far, port: f.port, tcp: f.tcp, place, open: 0, out: 0, coming: 0, out_rate: 0, in_rate: 0, rtt: 0.0, tick: b.tick, past_out: zeros(PAST), past_in: zeros(PAST), doom: Doom { fate: .Free, id: 0 }, leaks: 0, inward: false, told_out: 0, told_in: 0, since: now })
+    (j, true)
+}
+
+fn Book.turn(mut b: Book) {
+    b.tick += 1
+    b.head = (b.head + 1) % PAST
+    b.out_rate = 0
+    b.in_rate = 0
+    for i in 0..b.apps.len() {
+        b.apps[i].out_rate = 0
+        b.apps[i].in_rate = 0
+        b.apps[i].past_out[b.head] = 0
+        b.apps[i].past_in[b.head] = 0
+        for j in 0..b.apps[i].servers.len() {
+            b.apps[i].servers[j].out_rate = 0
+            b.apps[i].servers[j].in_rate = 0
+            b.apps[i].servers[j].open = 0
+            b.apps[i].servers[j].leaks = 0
+            b.apps[i].servers[j].past_out[b.head] = 0
+            b.apps[i].servers[j].past_in[b.head] = 0
+        }
+    }
+}
+
+fn Book.count(mut b: Book, i: u64, j: u64, out: u64, coming: u64) {
+    b.apps[i].servers[j].out += out
+    b.apps[i].servers[j].coming += coming
+    b.apps[i].servers[j].out_rate += out
+    b.apps[i].servers[j].in_rate += coming
+    b.apps[i].servers[j].past_out[b.head] += out
+    b.apps[i].servers[j].past_in[b.head] += coming
+    b.apps[i].out += out
+    b.apps[i].coming += coming
+    b.apps[i].out_rate += out
+    b.apps[i].in_rate += coming
+    b.apps[i].past_out[b.head] += out
+    b.apps[i].past_in[b.head] += coming
+    b.out += out
+    b.coming += coming
+    b.out_rate += out
+    b.in_rate += coming
+}
+
+fn Book.shift(mut b: Book, i: u64, from: u64, to: u64, out: u64, coming: u64) {
+    b.apps[i].servers[from].out = less(b.apps[i].servers[from].out, out)
+    b.apps[i].servers[from].coming = less(b.apps[i].servers[from].coming, coming)
+    b.apps[i].servers[to].out += out
+    b.apps[i].servers[to].coming += coming
+    for k in 0..PAST {
+        if b.apps[i].servers[from].out == 0 {
+            b.apps[i].servers[to].past_out[k] += b.apps[i].servers[from].past_out[k]
+            b.apps[i].servers[from].past_out[k] = 0
+        }
+        if b.apps[i].servers[from].coming == 0 {
+            b.apps[i].servers[to].past_in[k] += b.apps[i].servers[from].past_in[k]
+            b.apps[i].servers[from].past_in[k] = 0
+        }
+    }
+}
+
+pub fn Book.take(mut b: Book, sample: Vec<deadvein.feed.Open>, who: Map<u32, deadvein.known.Who>, names: deadvein.names.Names, atlas: deadvein.atlas.Atlas, now: i64) -> Vec<Fresh> {
+    let first = b.tick == 0
+    b.turn()
+    let fresh: Vec<Fresh> = []
+    let doors: std.Set<u64> = std.Set.new()
+    for o in sample { if o.flow.listening { doors.insert(o.flow.near) } }
+    for o in sample {
+        let f = o.flow
+        if f.listening || f.looped { continue }
+        let loose = !f.linked
+        if loose && (f.tcp || f.out + f.coming == 0) { continue }
+        let w = match who.lookup(o.pid) {
+            .Some(x) => x,
+            .None => deadvein.known.Who { key: o.name.clone(), name: o.name.clone(), path: "", via: "" },
+        }
+        let i = b.app(w, o.pid)
+        let (name, how) = if loose { ("", deadvein.names.How.None) } else { names.of(deadvein.names.link_key(f.tcp, f.near, f.far, f.port), f.far) }
+        let key = if loose { if f.near == 5353 { "devices nearby" } else { "no fixed server" } } else if name.is_empty() { deadvein.ip.show(f.far) } else { name.clone() }
+        let known = b.conns.lookup(o.key)
+        let c = known.clone() ?? Conn { app: i, server: 0, pid: o.pid, flow: f, out: if first { f.out } else { 0 }, coming: if first { f.coming } else { 0 }, own_out: 0, own_in: 0, tick: 0, inward: doors.contains(f.near), rev: 0, doom: Doom { fate: .Free, id: 0 }, doomed: 0 }
+        let (j, new) = b.server(i, key, name, how, f, atlas, now)
+        if known.is_some() && c.app == i && c.server != j {
+            b.shift(i, c.server, j, c.own_out, c.own_in)
+            c.rev = 0
+        }
+        let out = less(f.out, c.out)
+        let coming = less(f.coming, c.coming)
+        b.count(i, j, out, coming)
+        b.apps[i].tick = b.tick
+        b.apps[i].servers[j].tick = b.tick
+        b.apps[i].servers[j].open += 1
+        b.apps[i].servers[j].addr = f.far
+        b.apps[i].servers[j].port = f.port
+        b.apps[i].servers[j].tcp = f.tcp
+        b.apps[i].servers[j].inward = c.inward
+        if f.rtt > 0.0 { b.apps[i].servers[j].rtt = f.rtt }
+        if (c.doom.fate == Fate.Cut || c.doom.fate == Fate.Listed) && c.doomed > 0 && b.tick >= c.doomed + 4 && out > 0 { b.apps[i].servers[j].leaks += 1 }
+        c.app = i
+        c.server = j
+        c.flow = f
+        c.out = f.out
+        c.coming = f.coming
+        c.own_out += out
+        c.own_in += coming
+        c.tick = b.tick
+        b.conns.insert(o.key.clone(), c)
+        if new { fresh.push(Fresh { app: i, server: j }) }
+    }
+    b.past_out.push(b.out_rate)
+    b.past_in.push(b.in_rate)
+    if b.past_out.len() > LONG {
+        b.past_out.drop_front(1)
+        b.past_in.drop_front(1)
+    }
+    if b.tick % 10 == 0 {
+        for k in b.conns.keys() { if b.conns.lookup(k) is .Some(c) { if c.tick + 20 < b.tick { let _ = b.conns.remove(k) } } }
+    }
+    fresh
+}
+
+pub fn case_of(a: App, s: Server) -> deadvein.rules.Case { deadvein.rules.Case { app: a.name.clone(), path: a.path.clone(), name: s.name.clone(), addr: if s.addr == deadvein.ip.four(0) { .None } else { .Some(s.addr) }, port: s.port, tcp: s.tcp, coming: s.inward } }
+
+pub fn decide(rules: Vec<deadvein.rules.Rule>, blocks: Vec<deadvein.lists.Block>, c: deadvein.rules.Case, profile: str, now: i64) -> Doom {
+    if deadvein.rules.judge(rules, c, profile, now) is .Some(k) {
+        let r = rules[k]
+        return Doom { fate: if r.verb == deadvein.rules.Verb.Deny { .Cut } else if r.verb == deadvein.rules.Verb.Allow { .Kept } else { .Ask }, id: r.id }
+    }
+    if deadvein.lists.hit(blocks, c.name, c.addr) is .Some(k) { return Doom { fate: .Listed, id: k } }
+    Doom { fate: .Free, id: 0 }
+}
+
+pub fn Book.judge(mut b: Book, rules: Vec<deadvein.rules.Rule>, blocks: Vec<deadvein.lists.Block>, profile: str, now: i64) {
+    for k in b.conns.keys() {
+        let c = match b.conns.lookup(k) {
+            .Some(x) => x,
+            .None => continue,
+        }
+        if c.rev == b.rev { continue }
+        let a = b.apps[c.app]
+        let s = a.servers[c.server]
+        let case = deadvein.rules.Case { app: a.name.clone(), path: a.path.clone(), name: s.name.clone(), addr: if c.flow.linked { .Some(c.flow.far) } else { .None }, port: c.flow.port, tcp: c.flow.tcp, coming: c.inward }
+        let d = decide(rules, blocks, case, profile, now)
+        c.rev = b.rev
+        c.doom = d
+        if d.fate == Fate.Cut || d.fate == Fate.Listed { if c.doomed == 0 { c.doomed = b.tick } } else { c.doomed = 0 }
+        b.apps[c.app].servers[c.server].doom = d
+        b.conns.insert(k.clone(), c)
+    }
+}
+
+pub fn Book.judge_all(mut b: Book, rules: Vec<deadvein.rules.Rule>, blocks: Vec<deadvein.lists.Block>, profile: str, now: i64) {
+    for i in 0..b.apps.len() { for j in 0..b.apps[i].servers.len() { b.apps[i].servers[j].doom = decide(rules, blocks, case_of(b.apps[i], b.apps[i].servers[j]), profile, now) } }
+}
+
+pub struct Doomed { key: str, cut: deadvein.gate.Cut, app: u64, server: u64, doom: Doom }
+
+pub fn Book.cuts(b: Book) -> Vec<Doomed> {
+    let out: Vec<Doomed> = []
+    let keys: [str] = b.conns.keys_view()
+    let all: [Conn] = b.conns.values_view()
+    for i in 0..all.len() {
+        let c = all[i]
+        if (c.doom.fate == Fate.Cut || c.doom.fate == Fate.Listed) && c.flow.linked { out.push(Doomed { key: keys[i].clone(), cut: deadvein.gate.Cut { tcp: c.flow.tcp, near: c.flow.near, far: c.flow.far, port: c.flow.port }, app: c.app, server: c.server, doom: c.doom }) }
+    }
+    out
+}
+
+pub fn Book.tallies(mut b: Book, atlas: deadvein.atlas.Atlas) -> Vec<deadvein.history.Tally> {
+    let out: Vec<deadvein.history.Tally> = []
+    for i in 0..b.apps.len() {
+        for j in 0..b.apps[i].servers.len() {
+            let s = b.apps[i].servers[j]
+            let up = less(s.out, s.told_out)
+            let down = less(s.coming, s.told_in)
+            if up + down == 0 && s.told_out + s.told_in > 0 { continue }
+            out.push(deadvein.history.Tally { app: b.apps[i].name.clone(), server: s.key.clone(), place: atlas.places[s.place].code.clone(), out: up, coming: down })
+            b.apps[i].servers[j].told_out += up
+            b.apps[i].servers[j].told_in += down
+        }
+    }
+    out
+}

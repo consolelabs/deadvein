@@ -1,0 +1,8 @@
+Package {
+    name: "deadvein"
+    version: "0.1.0"
+    entry: "deadvein.main"
+    ffi: Ffi {
+        symbols: ["read", "write", "poll", "ioctl", "tcgetattr", "tcsetattr", "cfmakeraw", "usleep", "signal", "getuid", "isatty", "proc_pidpath", "proc_pidinfo", "proc_pidfdinfo", "getnameinfo", "getpwuid", "strlen", "memcpy", "localtime_r", "_exit", "responsibility_get_pid_responsible_for_pid"]
+    }
+}

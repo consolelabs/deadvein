@@ -1,0 +1,172 @@
+namespace deadvein.globe
+
+const PI: f64 = 3.141592653589793
+const RAD: f64 = 0.017453292519943295
+
+@derive(Copy)
+pub struct Spot { lat: f64, lon: f64 }
+
+@derive(Copy)
+pub struct Route { to: Spot, flow: f64, cut: bool, main: bool, beat: f64 }
+
+@derive(Copy)
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+@derive(Copy)
+struct Turn { lon: f64, c: f64, s: f64 }
+
+fn on_ball(p: Spot) -> Vec3 {
+    let a = p.lat * RAD
+    let o = p.lon * RAD
+    Vec3 { x: a.cos() * o.sin(), y: a.sin(), z: a.cos() * o.cos() }
+}
+
+fn turned(p: Vec3, t: Turn) -> Vec3 {
+    let c = t.lon.cos()
+    let s = t.lon.sin()
+    let x = p.x * c - p.z * s
+    let z = p.x * s + p.z * c
+    Vec3 { x, y: p.y * t.c - z * t.s, z: p.y * t.s + z * t.c }
+}
+
+fn is_land(land: [u8], lat: f64, lon: f64) -> bool {
+    let r = std.num.clamp((90.0 - lat).floor(), 0.0, 179.0).to_u64()
+    let turn = lon / 360.0 + 0.5
+    let c = std.num.min(((turn - turn.floor()) * 360.0).floor(), 359.0).to_u64()
+    let k = r * 360 + c
+    land[k >> 3].to_u64() >> (k & 7) & 1 == 1
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+const LIGHT: Vec3 = Vec3 { x: -0.38, y: 0.42, z: 0.824 }
+
+fn ball(mut d: deadvein.dots.Dots, land: [u8], at: Spot, t: Turn, r: f64) {
+    let cx = d.w.to_f64() / 2.0
+    let cy = d.h.to_f64() / 2.0
+    for y in 0..d.h {
+        for x in 0..d.w {
+            let sum: f64 = 0.0
+            for k in 0u64..4u64 {
+                let u = (x.to_f64() + 0.25 + (k & 1).to_f64() * 0.5 - cx) / r
+                let v = (cy - y.to_f64() - 0.25 - (k >> 1).to_f64() * 0.5) / r
+                let far = u * u + v * v
+                if far > 1.0 { continue }
+                let w = (1.0 - far).sqrt()
+                let lit = std.num.max(u * LIGHT.x + v * LIGHT.y + w * LIGHT.z, 0.0)
+                let py = v * t.c + w * t.s
+                let pz = w * t.c - v * t.s
+                let lat = std.num.clamp(py, -1.0, 1.0).asin() / RAD
+                let lon = at.lon + u.atan2(pz) / RAD
+                let tone = if is_land(land, lat, lon) { 0.10 + 0.68 * lit * lit } else { 0.02 + 0.05 * lit * lit }
+                if far > 0.94 { tone = std.num.max(tone, 0.70 + 0.9 * lit) }
+                sum += tone
+            }
+            d.put(x.to_i64(), y.to_i64(), sum / 4.0, deadvein.dots.BONE)
+        }
+    }
+}
+
+@derive(Copy)
+struct Point { x: i64, y: i64, seen: bool, u: f64 }
+
+fn path(d: deadvein.dots.Dots, from: Vec3, to: Vec3, t: Turn, r: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let wide = std.num.clamp(dot(from, to), -1.0, 1.0).acos()
+    if wide < 0.004 { return out }
+    let lift = 0.05 + 0.34 * wide / PI
+    let steps = std.num.max((wide * r * 1.5).floor(), 8.0).to_u64()
+    let s = std.num.max(wide.sin(), 0.001)
+    for i in 0..steps + 1 {
+        let u = i.to_f64() / steps.to_f64()
+        let a = ((1.0 - u) * wide).sin() / s
+        let b = (u * wide).sin() / s
+        let tall = 1.0 + lift * 4.0 * u * (1.0 - u)
+        let p = turned(Vec3 { x: (from.x * a + to.x * b) * tall, y: (from.y * a + to.y * b) * tall, z: (from.z * a + to.z * b) * tall }, t)
+        let seen = p.z > 0.0 || p.x * p.x + p.y * p.y > 1.0
+        out.push(Point { x: (d.w.to_f64() / 2.0 + p.x * r).floor().to_i64(), y: (d.h.to_f64() / 2.0 - p.y * r).floor().to_i64(), seen, u })
+    }
+    out
+}
+
+fn mark(d: deadvein.dots.Dots, p: Vec3, t: Turn, r: f64) -> Point {
+    let q = turned(p, t)
+    Point { x: (d.w.to_f64() / 2.0 + q.x * r).floor().to_i64(), y: (d.h.to_f64() / 2.0 - q.y * r).floor().to_i64(), seen: q.z > 0.05, u: 0.0 }
+}
+
+pub fn facing(home: Spot, to: Spot) -> Spot {
+    let a = on_ball(home)
+    let b = on_ball(to)
+    let m = Vec3 { x: a.x * 0.45 + b.x * 0.55, y: a.y * 0.45 + b.y * 0.55, z: a.z * 0.45 + b.z * 0.55 }
+    let long = dot(m, m).sqrt()
+    if long < 0.12 { return Spot { lat: 24.0, lon: to.lon - 60.0 } }
+    Spot { lat: std.num.clamp((m.y / long).asin() / RAD, -38.0, 38.0), lon: m.x.atan2(m.z) / RAD }
+}
+
+pub fn eased(at: Spot, to: Spot, part: f64) -> Spot {
+    let turn = (to.lon - at.lon) / 360.0 + 0.5
+    let gap = (turn - turn.floor() - 0.5) * 360.0
+    Spot { lat: at.lat + (to.lat - at.lat) * part, lon: at.lon + gap * part }
+}
+
+pub fn draw(mut d: deadvein.dots.Dots, land: [u8], at: Spot, home: Spot, routes: Vec<Route>, t: f64) {
+    let r = std.num.min(d.w.to_f64(), d.h.to_f64()) / 2.0 * 0.86
+    let turn = Turn { lon: at.lon * RAD, c: (at.lat * RAD).cos(), s: (at.lat * RAD).sin() }
+    ball(mut d, land, at, turn, r)
+    let start = on_ball(home)
+    for x in routes {
+        if x.main { continue }
+        let p = mark(d, on_ball(x.to), turn, r)
+        if !p.seen { continue }
+        d.clear_round(p.x, p.y, 2)
+        d.disc(p.x, p.y, 0, if x.cut { deadvein.dots.DRIED } else { deadvein.dots.BONE })
+    }
+    let lines: Vec<Vec<Point>> = []
+    for x in routes { if x.main { lines.push(path(d, start, on_ball(x.to), turn, r)) } }
+    for l in lines { for p in l { if p.seen { d.clear_round(p.x, p.y, 1) } } }
+    let k: u64 = 0
+    for x in routes {
+        if !x.main { continue }
+        let l = lines[k].clone()
+        k += 1
+        let long = l.len().to_f64()
+        for i in 0..l.len() {
+            let p = l[i]
+            if !p.seen { continue }
+            if x.cut {
+                if p.u <= 0.5 { d.put(p.x, p.y, 1.0, deadvein.dots.DRIED) } else if i % 5 == 0 { d.put(p.x, p.y, 1.0, deadvein.dots.BONE) }
+                continue
+            }
+            let run = p.u * long / 13.0 - t * (0.7 + x.flow * 2.2) - x.beat
+            let on = if x.flow > 0.0 { run - run.floor() < 0.66 } else { i % 3 != 2 }
+            if on { d.put(p.x, p.y, 1.0, deadvein.dots.RED) }
+        }
+        let end = mark(d, on_ball(x.to), turn, r)
+        if x.cut {
+            let half = l.len() / 2
+            if l.len() > 2 && l[half].seen {
+                let p = l[half]
+                d.clear_round(p.x, p.y, 3)
+                d.disc(p.x, p.y, 1, deadvein.dots.RED)
+                let u = t * 0.45 + x.beat
+                let v = u - u.floor()
+                let drop = if v < 0.55 { (v / 0.55 * 3.0).floor().to_i64() } else { 3 }
+                for j in 0..drop { d.put(p.x, p.y + 2 + j, 1.0, deadvein.dots.RED) }
+                if v >= 0.55 { d.put(p.x, p.y + 4 + ((v - 0.55) * (v - 0.55) * 90.0).floor().to_i64(), 1.0, deadvein.dots.RED) }
+            }
+            if end.seen {
+                d.clear_round(end.x, end.y, 2)
+                d.disc(end.x, end.y, 1, deadvein.dots.DRIED)
+            }
+            continue
+        }
+        if !end.seen { continue }
+        d.clear_round(end.x, end.y, 2)
+        d.disc(end.x, end.y, 1, deadvein.dots.RED)
+    }
+    let here = mark(d, start, turn, r)
+    if here.seen {
+        d.clear_round(here.x, here.y, 3)
+        d.disc(here.x, here.y, 1, deadvein.dots.BONE)
+    }
+}

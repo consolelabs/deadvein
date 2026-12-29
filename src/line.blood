@@ -50,7 +50,7 @@ pub fn Field.right(mut f: Field) { f.at = on(f.text, f.at) }
 pub fn Field.home(mut f: Field) { f.at = 0 }
 pub fn Field.end(mut f: Field) { f.at = f.text.len() }
 
-pub enum Order { Nothing, Leave, Go { page: str }, Sort { by: str }, Group { by: str }, Rule { words: Vec<str> }, Pause { on: bool }, Row { n: u64 }, Profile { name: str }, Here { name: str, label: str }, Undo, Redo, Clear, Edit, Catch { app: str }, Sound { on: bool }, Dns { to: str }, Bad { why: str } }
+pub enum Order { Nothing, Leave, Go { page: str }, Sort { by: str }, Group { by: str }, Rule { words: Vec<str> }, Pause { on: bool }, Row { n: u64 }, Profile { name: str }, Here { name: str, label: str }, Undo, Redo, Clear, Edit, Catch { app: str }, Sound { on: bool }, Dns { to: str }, Upgrade, Bad { why: str } }
 
 const COMMANDS: str = "deny|an app or a server
 allow|an app or a server
@@ -69,10 +69,11 @@ capture|an app's traffic to a file
 sound|on or off
 dns|encrypt the names you look up
 edit|the rules file
+update|get the newest deadvein
 keys|
 quit|"
 
-const BARE: str = "pause resume rules lists log history traffic edit keys quit"
+const BARE: str = "pause resume rules lists log history traffic edit update keys quit"
 
 const SORTS: [str; 4] = ["busy", "sent", "received", "name"]
 const GROUPS: [str; 3] = ["app", "server", "country"]
@@ -107,6 +108,7 @@ pub fn read(typed: str) -> Order {
     if c == "redo" || c == "red" { return .Redo }
     if c == "noh" || c == "nohlsearch" { return .Clear }
     if c == "edit" || c == "e" { return .Edit }
+    if c == "update" { return .Upgrade }
     if c == "w" { return .Nothing }
     .Bad { why: "there is no $c" }
 }

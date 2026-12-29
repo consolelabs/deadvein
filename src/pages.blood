@@ -247,6 +247,12 @@ fn draw_head(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.eng
         g.before(end, y, 14, s, if e.gate == deadvein.engine.Gate.Failed { .Red } else { .Gray }, false)
         end -= deadvein.grid.cells(s) + 2
     }
+    u.told = e.newer.is_empty()
+    if !u.told && end >= x + news_size(e) + 1 {
+        u.told = true
+        draw_news(mut g, mut u, e, end - news_size(e), y)
+        end -= news_size(e) + 3
+    }
     let more: Vec<str> = []
     if e.asking { more.push("asks about new servers") }
     if !e.profile.is_empty() { more.push("${e.profile} profile") }
@@ -264,6 +270,15 @@ fn draw_head(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.eng
     }
     let to = g.gray(words, y + 1, room, about.0)
     if to + 2 + deadvein.grid.cells(about.1) <= words + room { let _ = g.gray(g.gray(to, y + 1, 2, ". "), y + 1, room, about.1) }
+}
+
+fn news_size(e: deadvein.engine.Engine) -> u64 { deadvein.grid.cells(e.newer) + 17 }
+
+fn draw_news(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.engine.Engine, x: u64, y: u64) {
+    let at = g.write(x, y, 20, e.newer, .Red, true)
+    let from = g.gray(at + 1, y, 6, "is out") + 2
+    let end = g.gray(g.text(from, y, 1, "U") + 1, y, 6, "update")
+    u.zones.push(deadvein.look.Zone { x, end, y, hit: .Key { key: .Char { c: 'U' } } })
 }
 
 fn draw_top(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, end: u64, y: u64, word: str, act: deadvein.keys.Act, on: bool) {
@@ -931,7 +946,9 @@ fn draw_tray(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.eng
         draw_hints(mut g, mut u, at + 3, y, end, [("n", "next match"), ("d", "deny"), ("a", "allow"), ("esc", "clear")], "")
         return
     }
-    let all = hints(u, e)
+    let all: Vec<(str, str)> = []
+    if !u.told { all.push(("U", "get ${e.newer}")) }
+    all.append_cloned(hints(u, e))
     draw_hints(mut g, mut u, 2, y, end, all, if deadvein.look.locked(e) && deadvein.look.denied(e) > 0 { "P" } else { "" })
 }
 
@@ -1165,6 +1182,7 @@ fn draw_door(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.eng
     }
     let roomy = c >= 54
     draw_hints(mut g, mut u, 2, y + 1, c - 1, [("enter", if roomy { "type password" } else { "unlock" }), ("space", if roomy { "only watch" } else { "watch" }), ("esc", "quit")], "enter")
+    if !e.newer.is_empty() && y + 3 < r { draw_news(mut g, mut u, e, 2, y + 3) }
 }
 
 fn draw_unlock(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, top: u64, end: u64, base: u64, wide: u64) {

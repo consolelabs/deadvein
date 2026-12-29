@@ -12,7 +12,7 @@ pub fn changed(path: str) -> i64 needs { std.sys.Fs } {
     st.modified.ns
 }
 
-fn folder_of(path: str) -> str {
+pub fn folder_of(path: str) -> str {
     let b: [u8] = std.bytes.of_str(path)
     let at = b.len()
     while at > 1 && b[at - 1] != '/' { at -= 1 }

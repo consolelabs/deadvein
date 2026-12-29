@@ -25,6 +25,7 @@ pub shareable extern service Sys {
     fn set_mode(fd: i32, when: i32, mode: Mode) -> i32 = "tcsetattr"
     fn make_raw(mut mode: Mode) = "cfmakeraw"
     fn isatty(fd: i32) -> i32 = "isatty"
+    fn access(@ptr path: [u8], how: i32) -> i32 = "access"
     fn signal(number: i32, how: u64) -> u64 = "signal"
     fn getuid() -> u32 = "getuid"
     fn getpid() -> i32 = "getpid"

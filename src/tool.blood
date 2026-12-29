@@ -2,9 +2,12 @@ namespace deadvein.tool
 
 pub struct Got { code: i32, out: str, err: str }
 
-pub fn run(words: Vec<str>, seconds: u64) -> Got needs { std.sys.Process } {
+pub fn run(words: Vec<str>, seconds: u64) -> Got needs { std.sys.Process } { run_in(words, "", seconds) }
+
+pub fn run_in(words: Vec<str>, folder: str, seconds: u64) -> Got needs { std.sys.Process } {
     let cmd = std.sys.command(words[0])
     for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    if !folder.is_empty() { std.sys.in_dir(mut cmd, folder) }
     std.sys.timeout(mut cmd, seconds * 1000000000)
     let o = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return Got { code: -1, out: "", err: "" } }
     let code: i32 = match o.status {

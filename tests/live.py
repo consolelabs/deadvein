@@ -94,6 +94,22 @@ echo "$@" >> "$HOME/sound.log"
 """
 
 
+GITHUB = r"""#!/bin/sh
+cd "$HOME" || exit 1
+for last; do :; done
+out=
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+echo "$last" >> asked
+[ -n "$out" ] && [ "$out" != /dev/null ] && dirname "$out" >> folders
+[ -e offline ] && exit 6
+case "$last" in
+  */releases/latest) printf 'https://github.com/consolelabs/deadvein/releases/tag/v%s' "$(cat newest)" ;;
+  *deadvein.rb) printf 'url "https://github.com/consolelabs/deadvein/releases/download/v%s/x.tar.gz"\n' "$(cat newest)" ;;
+  *) cp "release/${last##*/}" "$out" ;;
+esac
+"""
+
+
 def flow(near, far, port, state="Established"):
     return f"tcp4 10.0.0.2:{near}<->{far}:{port},en0,{state},IN,OUT,20.0 ms,\n"
 
@@ -123,6 +139,7 @@ WELCOMED = "Library/Application Support/deadvein/welcomed"
 class Home:
     def __init__(self, scene=SCENE, tap=b""):
         self.at = os.path.realpath(tempfile.mkdtemp(prefix="deadvein-test-"))
+        self.program = DEADVEIN
         os.mkdir(self.path("bin"))
         for name, text in (("sudo", SUDO), ("pfctl", PF), ("nettop", NETTOP), ("tcpdump", DUMP), ("curl", CURL), ("route", ROUTE), ("arp", ARP), ("scutil", SCUTIL), ("afplay", AFPLAY)):
             with open(self.path("bin", name), "w") as f:
@@ -155,7 +172,7 @@ class Home:
         return e
 
     def run(self, *words, **more):
-        return subprocess.run([DEADVEIN, *words], env=self.env(**more), capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+        return subprocess.run([self.program, *words], env=self.env(**more), capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
 
     def rules(self):
         return self.read(".config/deadvein/rules")
@@ -174,7 +191,7 @@ class Screen:
         self.row = self.col = 1
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.execve(DEADVEIN, [DEADVEIN, *words], home.env(**more))
+            os.execve(home.program, [home.program, *words], home.env(**more))
         self.resize(*size)
         self.code = None
         Screen.opened.append(self)
@@ -1326,6 +1343,212 @@ def test_every_key_is_listed_in_a_small_window(h):
     assert s.until(lambda: "open all, close all" in s.shown() and "capture an app to a file" in s.shown() and re.search(r"q +quit", s.shown()), 4), s.shown()
     s.press("\x03", 0)
     assert s.end() == 0
+
+
+PACKED = "deadvein-macos-arm64.tar.gz"
+MINE = "deadvein 0.1.0"
+KEPT = "Library/Caches/deadvein/newest"
+
+
+def program(h, name, text):
+    h.write(name, text)
+    os.chmod(h.path(name), 0o755)
+
+
+def put(h, name):
+    os.makedirs(os.path.dirname(h.path(name)), exist_ok=True)
+    shutil.copy(DEADVEIN, h.path(name))
+    return h.path(name)
+
+
+def offer(h, says="9.9.9", version="9.9.9"):
+    program(h, "release/deadvein", f"#!/bin/sh\necho deadvein {says}\n")
+    subprocess.run(["tar", "czf", PACKED, "deadvein"], cwd=h.path("release"), check=True)
+    with open(h.path("release", PACKED + ".sha256"), "w") as f:
+        subprocess.run(["shasum", "-a", "256", PACKED], cwd=h.path("release"), check=True, stdout=f)
+    program(h, "bin/curl", GITHUB)
+    h.write("newest", version)
+
+
+def version(path):
+    return subprocess.run([path, "--version"], text=True, capture_output=True).stdout.strip()
+
+
+def update(h, path, *more):
+    r = subprocess.run([path, "update", *more], text=True, capture_output=True, stdin=subprocess.DEVNULL, env={"HOME": h.at, "PATH": f"{h.path('brew/bin')}:/usr/bin:/bin", "BLOOD": h.path("bin/blood")})
+    return r.returncode, r.stdout + r.stderr
+
+
+def asked(h):
+    return len(h.read("asked").split())
+
+
+def test_update_replaces_a_downloaded_copy(h):
+    tool = put(h, "my tools/deadvein")
+    offer(h)
+    h.write("offline", "")
+    code, said = update(h, tool)
+    assert code == 1 and "are you online?" in said and f'| tar xz -C "{h.path("my tools")}"' in said and version(tool) == MINE, said
+    os.remove(h.path("offline"))
+    for n in ("0.1.0", "0.0.9", "later", "9.9", "9.9.9-beta"):
+        h.write("newest", n)
+        code, said = update(h, tool)
+        assert code == (0 if n[0] == "0" else 1) and version(tool) == MINE, (n, said)
+    offer(h)
+    with open(h.path("release", PACKED), "ab") as f:
+        f.write(b"x")
+    code, said = update(h, tool)
+    assert code == 1 and "checksum" in said and version(tool) == MINE, said
+    offer(h, says="9.9.8")
+    code, said = update(h, tool)
+    assert code == 1 and "doesn't start" in said and version(tool) == MINE, said
+    offer(h)
+    code, said = update(h, tool)
+    assert code == 0 and "deadvein 9.9.9 is ready" in said and version(tool) == "deadvein 9.9.9" and os.listdir(h.path("my tools")) == ["deadvein"], said
+    used = set(h.read("folders").split("\n")) - {""}
+    assert len(used) == 3 and not any(os.path.lexists(x) for x in used), used
+
+
+def test_a_locked_folder_asks_for_the_password(h):
+    tool = put(h, "my tools/deadvein")
+    offer(h)
+    program(h, "bin/sudo", f'#!/bin/sh\n[ "$1" = -p ] && shift 2\nchmod 755 "{h.path("my tools")}"\nexec "$@"\n')
+    os.chmod(h.path("my tools"), 0o555)
+    code, said = update(h, tool)
+    assert code == 0 and "needs your Mac password" in said and version(tool) == "deadvein 9.9.9", said
+
+
+def test_update_goes_through_homebrew_and_mise(h):
+    keg = put(h, "brew/Cellar/deadvein/0.1.0/bin/deadvein")
+    offer(h)
+    os.makedirs(h.path("brew/bin"))
+    link = h.path("brew/bin/deadvein")
+    os.symlink(keg, link)
+    program(h, "brew/bin/brew", '#!/bin/sh\necho "$@" >> "$HOME/brewed"\n')
+    code, said = update(h, link)
+    assert h.read("brewed") == "update\nupgrade deadvein\n" and code == 1 and "isn't version 9.9.9" in said and "brew upgrade deadvein" in said, said
+    program(h, "brew/bin/brew", '#!/bin/sh\n[ "$1" = update ] && exit 1\ncd "$HOME"\nrm brew/bin/deadvein\ncp release/deadvein brew/bin/deadvein\n')
+    code, said = update(h, link)
+    assert code == 0 and "deadvein 9.9.9 is ready" in said, said
+    folder = "mise/installs/github-consolelabs-deadvein"
+    tool = put(h, f"{folder}/0.1.0/deadvein")
+    program(h, ".local/bin/mise", '#!/bin/sh\n[ "$1" = latest ] && exit 0\nexit 1\n')
+    code, said = update(h, tool)
+    assert code == 0 and "a day after" in said, said
+    program(h, ".local/bin/mise", f'#!/bin/sh\n[ "$1" = latest ] && echo 9.9.9 && exit 0\ncd "$HOME/{folder}"\nmkdir 9.9.9\ncp "$HOME/release/deadvein" 9.9.9/\n')
+    code, said = update(h, tool)
+    assert code == 0 and "deadvein 9.9.9 is ready" in said, said
+
+
+def test_update_names_another_copy(h):
+    tool = put(h, ".local/bin/deadvein")
+    offer(h, version="0.1.0")
+    code, said = update(h, tool)
+    assert code == 0 and "you have the newest version, 0.1.0." in said and "another copy" not in said, said
+    keg = put(h, "brew/Cellar/deadvein/0.1.0/bin/deadvein")
+    os.makedirs(h.path("brew/bin"))
+    os.symlink(keg, h.path("brew/bin/deadvein"))
+    offer(h)
+    code, said = update(h, tool)
+    assert code == 0 and "9.9.9 is ready" in said and "another copy is at ~/brew/bin/deadvein, version 0.1.0." in said and version(keg) == MINE, said
+
+
+def test_update_rebuilds_a_copy_from_source(h):
+    tool = put(h, "tree/deadvein")
+    h.write("tree/package.blood", 'Package {\n    name: "deadvein"\n}\n')
+    h.write("tree/src/main.blood", "")
+    h.write("tree/build.sh", 'echo broken; exit 1\n')
+    os.utime(tool)
+    code, said = update(h, tool)
+    assert code == 0 and "already built" in said, said
+    code, said = update(h, tool, "--force")
+    assert code == 1 and "can't find the Blood compiler" in said, said
+    program(h, "bin/blood", "")
+    code, said = update(h, tool, "--force")
+    assert code == 1 and "broken" in said and version(tool) == MINE, said
+    h.write("tree/build.sh", 'echo not a program > "$1"\n')
+    code, said = update(h, tool, "--force")
+    assert code == 1 and "doesn't start" in said and version(tool) == MINE and not os.path.exists(h.path("tree/.deadvein-new")), said
+    h.write("tree/build.sh", 'printf "#!/bin/sh\\necho deadvein 0.1.1\\n" > "$1"; chmod 755 "$1"\n')
+    code, said = update(h, tool, "--force")
+    assert code == 0 and "deadvein 0.1.1 is ready" in said and version(tool) == "deadvein 0.1.1", said
+
+
+def test_deadvein_looks_for_a_new_version_once_a_day(h):
+    h.program = put(h, "my tools/deadvein")
+    offer(h)
+    for words in (["now"], ["rules"], ["history"], ["--version"]):
+        h.run(*words)
+    for words, more in (([], {"DEADVEIN_NO_UPDATE_CHECK": "1"}), (["--demo"], {})):
+        s = Screen(h, *words, **more)
+        s.sees("traffic" if words else DOOR)
+        s.pump(1)
+        s.press("\x03", 0)
+        s.end()
+    assert asked(h) == 0, h.read("asked")
+
+    def opened(want):
+        s = Screen(h)
+        s.sees(DOOR)
+        s.until(want, 5)
+        s.pump(0.5)
+        shown = s.shown()
+        s.press("q", 0)
+        s.end()
+        return shown
+    h.write("offline", "")
+    for _ in range(2):
+        assert "is out" not in opened(lambda: asked(h) > 0)
+    assert asked(h) == 1 and not os.path.exists(h.path(KEPT)), asked(h)
+    os.remove(h.path("offline"))
+    os.utime(h.path(KEPT + ".asked"), (time.time() - 3700,) * 2)
+    assert "9.9.9 is out  U update" in opened(lambda: h.read(KEPT))
+    assert asked(h) == 2 and "9.9.9 is out  U update" in opened(lambda: True) and asked(h) == 2, asked(h)
+    for bad in ("0.0.1", "https://github.com/consolelabs/deadvein/releases/tag/v9.9.9\x1b[31mred", "<html>", ""):
+        h.write(KEPT, bad)
+        assert "is out" not in opened(lambda: True), bad
+
+
+def test_the_password_screen_offers_the_update(h):
+    h.program = put(h, "my tools/deadvein")
+    offer(h)
+    for size in ((40, 140), (24, 80), (12, 44)):
+        s = Screen(h, size=size)
+        assert s.until(lambda: "9.9.9 is out  U update" in s.shown() and "esc" in s.shown(), 8), (size, s.shown())
+        s.press("q", 0)
+        s.end()
+    s = Screen(h)
+    s.sees("9.9.9 is out")
+    s.press("U", 0)
+    assert s.end() == 0 and "deadvein 9.9.9 is ready" in s.text() and version(h.program) == "deadvein 9.9.9", s.text()[-400:]
+
+
+def test_updating_while_denying_asks_first(h):
+    h.program = put(h, "my tools/deadvein")
+    offer(h)
+    h.write(".config/deadvein/rules", "deny Parley *\n")
+    s = denying(h, "--no-lookup")
+    assert s.until(lambda: "denied" in s.shown() and "9.9.9 is out  U update" in s.shown(), 12), s.shown()
+    assert s.until(lambda: "203.0.113.7" in h.read("pf.rules")), h.read("pf.rules")
+    again = "press U again to update"
+    for _ in range(2):
+        s.press("U")
+        assert s.until(lambda: again in s.shown(), 4) and version(h.program) == MINE, s.shown()
+        s.press("j")
+        assert s.until(lambda: again not in s.shown(), 4), s.shown()
+    s.press("U")
+    assert s.until(lambda: again in s.shown(), 4), s.shown()
+    s.press("U", 0)
+    assert s.end(20) == 0 and h.read("pf.rules") == "" and "nothing is denied until you open deadvein again" in s.text() and version(h.program) == "deadvein 9.9.9", s.text()[-400:]
+
+
+def test_a_narrow_window_offers_the_update_too(h):
+    h.program = put(h, "my tools/deadvein")
+    offer(h)
+    s = watching(h, "--no-lookup", size=(24, 80))
+    assert s.until(lambda: "U get 9.9.9" in s.shown(), 8), s.shown()
+    s.press("U", 0)
+    assert s.end() == 0 and version(h.program) == "deadvein 9.9.9", s.text()[-400:]
 
 
 def main():

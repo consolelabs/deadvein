@@ -29,6 +29,8 @@ mkdir -p ~/.local/bin && curl -fsSL https://github.com/consolelabs/deadvein/rele
 
 If `~/.local/bin` isn't on the `PATH`, call it as `~/.local/bin/deadvein`.
 
+To get a newer version, tell the user you're about to run `deadvein update`, then run it. It updates the copy the same way it was installed. If it needs a password, let the user run it in their own terminal.
+
 ## Look
 
 Nothing in this table changes anything.

@@ -603,6 +603,7 @@ fn run_line(mut u: deadvein.look.Ui, mut e: deadvein.engine.Engine, desk: std.sy
             u.rebuild(e, false)
         }
         .Edit => write_file(mut u, e),
+        .Upgrade => renew(mut u, e, true),
         _ => (),
     }
 }
@@ -762,10 +763,22 @@ fn escape(mut u: deadvein.look.Ui, e: deadvein.engine.Engine) {
 }
 
 fn leave(mut u: deadvein.look.Ui, e: deadvein.engine.Engine, sure: bool) {
-    if e.gate == deadvein.engine.Gate.Open && deadvein.look.denied(e) > 0 && !e.s.demo && !sure {
-        u.leaving = true
+    if is_guarding(e) && !sure {
+        u.leaving = .Quit
         u.tell("press q again to quit. everything denied gets through again", false)
     } else { u.quit = true }
+}
+
+fn is_guarding(e: deadvein.engine.Engine) -> bool { e.gate == deadvein.engine.Gate.Open && deadvein.look.denied(e) > 0 && !e.s.demo }
+
+fn renew(mut u: deadvein.look.Ui, e: deadvein.engine.Engine, sure: bool) {
+    if e.s.demo { u.tell("the demo doesn't look for new versions", false) } else if e.newer.is_empty() && !sure { u.tell("no newer version found. :update looks again", false) } else if is_guarding(e) && !sure {
+        u.leaving = .Upgrade
+        u.tell("press U again to update. deadvein closes, so everything denied gets through", false)
+    } else {
+        u.renewing = true
+        u.quit = true
+    }
 }
 
 fn welcomed(home: str) -> str { "${deadvein.disk.support(home)}/welcomed" }
@@ -773,8 +786,8 @@ fn welcomed(home: str) -> str { "${deadvein.disk.support(home)}/welcomed" }
 fn act(mut u: deadvein.look.Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mutex<deadvein.engine.Desk>, p: deadvein.keys.Press) needs { deadvein.mac.Sys, std.sys.Fs } {
     let a = p.act
     let n = std.num.max(p.count, 1)
-    let sure = u.leaving && std.perf.now_ns() - u.note_at < 5000000000
-    u.leaving = false
+    let sure = u.leaving == a && std.perf.now_ns() - u.note_at < 5000000000
+    u.leaving = .None
     let traffic = u.page == deadvein.look.Page.Traffic
     let ahead = turn(u.page, false)
     let behind = turn(u.page, true)
@@ -861,6 +874,7 @@ fn act(mut u: deadvein.look.Ui, mut e: deadvein.engine.Engine, desk: std.sync.Mu
         },
         .Catch => catch_app(mut u, mut e, desk),
         .Redraw => u.redraw = true,
+        .Upgrade => renew(mut u, e, sure),
         .Quit => if u.page == deadvein.look.Page.Help { go_back(mut u, e) } else { leave(mut u, e, sure) },
         .Leave => leave(mut u, e, true),
     }
@@ -930,6 +944,7 @@ fn press(mut u: deadvein.look.Ui, mut e: deadvein.engine.Engine, desk: std.sync.
     if u.door {
         if k == deadvein.term.Key.Enter { u.unlocking = true }
         if k is .Char { c: ' ' } { u.door = false }
+        if (k is .Char { c: 'U' } || k is .Char { c: 'u' }) && !e.newer.is_empty() { renew(mut u, e, true) }
         if k == deadvein.term.Key.Escape || k is .Char { c: 'q' } { u.quit = true }
         return
     }
@@ -1037,7 +1052,7 @@ fn edit_rules(mut u: deadvein.look.Ui, mut e: deadvein.engine.Engine, mut t: dea
 
 const FRAME: u64 = 16666667
 
-fn view(s: deadvein.engine.Setup, theme: deadvein.grid.Theme, still: bool, editor: str, desk: std.sync.Mutex<deadvein.engine.Desk>, stop: std.sync.Atomic<u64>) needs { deadvein.metal.Metal, deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn view(s: deadvein.engine.Setup, theme: deadvein.grid.Theme, still: bool, editor: str, around: deadvein.update.Around, desk: std.sync.Mutex<deadvein.engine.Desk>, stop: std.sync.Atomic<u64>) needs { deadvein.metal.Metal, deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let e = deadvein.engine.open(s)
     let t = deadvein.term.open()
     let look = theme
@@ -1073,7 +1088,9 @@ fn view(s: deadvein.engine.Setup, theme: deadvein.grid.Theme, still: bool, edito
         if e.feed_over && deadvein.look.low(start, files_at) >= 1000000000 { e.restart_feed(mut feed) }
         let gate = e.gate
         let said = e.log.len()
+        let newer = e.newer.clone()
         e.sync(desk)
+        if newer != e.newer { dirty = true }
         e.hunt(desk)
         if gate != e.gate {
             dirty = true
@@ -1152,15 +1169,20 @@ fn view(s: deadvein.engine.Setup, theme: deadvein.grid.Theme, still: bool, edito
         if left { break }
         let _ = deadvein.mac.Sys.usleep(5000)
     }
-    deadvein.mac.Sys.leave(0)
+    if !u.renewing { deadvein.mac.Sys.leave(0) }
+    let tone = deadvein.plain.Tone { on: look.colors != deadvein.grid.Colors.None, full: look.colors == deadvein.grid.Colors.Full }
+    let guarded = is_guarding(e)
+    let code = deadvein.update.run(around, s, tone, false)
+    if guarded { deadvein.kit.say("${tone.gray("nothing is denied until you open deadvein again.")}\n") }
+    deadvein.mac.Sys.leave(code.to_i32())
 }
 
-pub fn run(s: deadvein.engine.Setup, theme: deadvein.grid.Theme, still: bool, editor: str) needs { deadvein.dns.Wire, deadvein.dns.Curl, deadvein.names.Cipher, deadvein.metal.Metal, deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+pub fn run(s: deadvein.engine.Setup, theme: deadvein.grid.Theme, still: bool, editor: str, around: deadvein.update.Around) needs { deadvein.dns.Wire, deadvein.dns.Curl, deadvein.names.Cipher, deadvein.metal.Metal, deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let desk: std.sync.Mutex<deadvein.engine.Desk> = std.sync.Mutex.new(deadvein.engine.Desk.new())
     defer { let _ = std.sync.Mutex.into_inner(move desk) }
     let stop: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-    let _ = std.tasks.for_n_bounded(10, 10) { i =>
-        if i == 0 { view(s, theme, still, editor, desk, stop) } else if i == 1 { deadvein.engine.keeper(s, desk, stop) } else if i == 2 { deadvein.engine.errands(s, desk, stop) } else if i == 3 { deadvein.engine.scout(s, desk, stop) } else if i == 4 { deadvein.dns.keep(s, desk, stop) } else if i < 8 { deadvein.dns.serve(desk, stop) } else { deadvein.engine.lookups(desk, stop) }
+    let _ = std.tasks.for_n_bounded(11, 11) { i =>
+        if i == 0 { view(s, theme, still, editor, around, desk, stop) } else if i == 1 { deadvein.engine.keeper(s, desk, stop) } else if i == 2 { deadvein.engine.errands(s, desk, stop) } else if i == 3 { deadvein.engine.scout(s, desk, stop) } else if i == 4 { deadvein.dns.keep(s, desk, stop) } else if i < 8 { deadvein.dns.serve(desk, stop) } else if i == 8 { deadvein.update.watch(around, s, desk, stop) } else { deadvein.engine.lookups(desk, stop) }
         0u64
     }
 }

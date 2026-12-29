@@ -95,7 +95,7 @@ brew install consolelabs/tap/deadvein
 | <img alt="download" src="https://img.shields.io/badge/download-0a0a0a?style=flat-square&logo=github&logoColor=dc1f3a"> | Take the program from the [releases page](https://github.com/consolelabs/deadvein/releases) |
 | <img alt="skill only" src="https://img.shields.io/badge/skill%20only-0a0a0a?style=flat-square&logo=claude&logoColor=dc1f3a"> | `npx skills add consolelabs/deadvein`, or copy `skills/deadvein` into your agent's skills folder |
 
-To update, run `brew upgrade deadvein`, or run the same install line again.
+To update, run `deadvein update`. More under [Updates](#updates).
 
 <details>
 <summary><b>Build it yourself</b></summary>
@@ -154,6 +154,7 @@ In `traffic`, <kbd>g</kbd> <kbd>c</kbd> groups by country and swaps the heart fo
 | <kbd>P</kbd> | Pause: let everything through, then deny again |
 | <kbd>c</kbd> | Save an app's traffic to a file for [Wireshark](https://www.wireshark.org). Press again to stop |
 | <kbd>t</kbd> | In `lists`, how often a list updates. In `history`, how far back it goes |
+| <kbd>U</kbd> | Update deadvein, when a new version is out |
 | <kbd>/</kbd> <kbd>:</kbd> | Find, or type a command such as `:deny Slack *.sentry.io` |
 | <kbd>?</kbd> | All other keys |
 
@@ -176,6 +177,7 @@ On the rules page, <kbd>Enter</kbd> edits a rule in place and <kbd>e</kbd> opens
 | `deadvein capture Safari` | Saves an app's traffic to a file for Wireshark |
 | `deadvein guard` | Denies without the screen, until <kbd>Ctrl</kbd>+<kbd>C</kbd> |
 | `deadvein open` | Lets everything through again |
+| `deadvein update` | Gets the newest version, the same way you installed it. A copy you built from source is rebuilt |
 
 `now`, `log`, `guard` and `history` take `--json`.
 
@@ -240,13 +242,23 @@ The strongest way to stop traffic is a system extension, which macOS only allows
 
 If a denied connection still sends data, deadvein says `still flowing` next to it.
 
+## Updates
+
+`deadvein update` does the whole update. With Homebrew, mise, Nix or MacPorts it runs that tool for you. Any other copy is downloaded from the GitHub release, checked against its checksum, started once, and only then put in place. If a step fails, the version you have stays.
+
+When a new version is out, the password screen and the top bar say so. Press <kbd>U</kbd> to update. deadvein closes first, so nothing is denied until you open it again.
+
+If deadvein is installed more than once, `deadvein update` updates the copy you run. It names the others and their versions.
+
+deadvein looks for a new version at most once a day, and only while its live view is open. It asks GitHub for the version number, or mise if that's how you installed it, and sends nothing about you or your Mac. `DEADVEIN_NO_UPDATE_CHECK=1` turns it off.
+
 ## Files
 
 | Where | What |
 |---|---|
 | `~/.config/deadvein` | Your rules, blocklists, networks and settings |
 | `~/Library/Application Support/deadvein` | Totals for `history`, which app has which signature, and whether you closed the introduction |
-| `~/Library/Caches/deadvein` | Downloaded blocklists, and server names from the last day |
+| `~/Library/Caches/deadvein` | Downloaded blocklists, server names from the last day, and the newest version number |
 | `~/Downloads` | What you capture with <kbd>c</kbd> |
 
 The pictures are drawn on your Mac's GPU at 60 frames a second, and only while the window is in front. The heart beats faster when more data moves. When you deny something its vein is cut open and drips blood. Without a usable GPU, `traffic` shows the globe and the other tabs show text only. `--still` turns all of it off. `:sound on` plays a drop when something is denied and a low note when deadvein asks. `NO_COLOR` turns colour off.

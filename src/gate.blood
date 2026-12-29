@@ -21,12 +21,45 @@ $$pf -a \"$$a\" -F Tables 2>/dev/null
 exit 0"
 
 const LISTEN: str = "trap '' 1 2 3 15
-\"$$1\" -i \"$$2\" -n -p -U -s 2048 -w - \"$$3\" 2>/dev/null &
+d=$$1
+f=$$2
+p=
+while IFS= read -r i; do
+[ -n \"$$p\" ] && kill -9 $$p && wait $$p
+\"$$d\" -i \"$$i\" -n -p -U -s 4096 -w - \"$$f\" 2>/dev/null </dev/null &
 p=$$!
-cat >/dev/null
-kill -9 $$p"
+done
+[ -n \"$$p\" ] && kill -9 $$p
+exit 0"
 
-pub const FILTER: str = "udp src port 53 or (tcp dst port 443 and tcp[((tcp[12] & 0xf0) >> 2)] = 0x16) or (ip6[6] = 6 and ip6[42:2] = 443 and ip6[40 + ((ip6[52] & 0xf0) >> 2)] = 0x16)"
+const GRAB: str = "trap '' 1 2 3 15
+d=$$1
+p=
+while IFS= read -r q; do
+if [ -n \"$$p\" ]; then kill $$p; wait $$p; p=; fi
+case \"$$q\" in *[!0-9\\ ]*|'') continue ;; esac
+f=
+for n in $$q; do f=\"$$f$${f:+ or }pid = $$n or epid = $$n\"; done
+(trap - 15; exec \"$$d\" -i pktap -n -U -s 0 -w - -Q \"$$f\") 2>/dev/null </dev/null &
+p=$$!
+done
+[ -n \"$$p\" ] && kill $$p
+exit 0"
+
+const NAMES: str = "trap '' 1 2 3 15
+s=$$1
+k=State:/Network/Service/deadvein/DNS
+off() { printf 'remove %s\\n' \"$$k\" | \"$$s\" >/dev/null 2>&1; }
+while IFS= read -r n; do
+case \"$$n\" in
+''|0|*[!0-9]*) off; echo ok ;;
+*) if printf 'd.init\\nd.add ServerAddresses * 127.0.0.1\\nd.add ServerPort # %s\\nd.add SupplementalMatchDomains * \\\"\\\"\\nd.add SupplementalMatchOrders * # 1\\nset %s\\n' \"$$n\" \"$$k\" | \"$$s\" >/dev/null 2>&1; then echo ok; else echo bad; fi ;;
+esac
+done
+off
+exit 0"
+
+pub const FILTER: str = "udp src port 53 or udp src port 5353 or tcp src port 53 or (tcp dst port 443 and tcp[((tcp[12] & 0xf0) >> 2)] = 0x16) or (ip6[6] = 6 and ip6[42:2] = 443 and ip6[40 + ((ip6[52] & 0xf0) >> 2)] = 0x16) or (udp dst port 443 and udp[8] & 0xe0 = 0xc0) or (ip6[6] = 17 and ip6[42:2] = 443 and ip6[48] & 0xe0 = 0xc0) or (tcp dst port 80 and (tcp[((tcp[12] & 0xf0) >> 2):4] = 0x47455420 or tcp[((tcp[12] & 0xf0) >> 2):4] = 0x504f5354 or tcp[((tcp[12] & 0xf0) >> 2):4] = 0x48454144))"
 
 @derive(Copy)
 pub struct Cut { tcp: bool, near: u64, far: deadvein.ip.Addr, port: u64, hold: bool = false }
@@ -64,7 +97,24 @@ pub fn route() -> str needs { std.sys.Process } {
 
 pub fn open(t: Tools, mut into: Vec<std.sys.IoChild>) needs { std.sys.Process } { deadvein.tool.start([t.sudo.clone(), "-n", "/bin/sh", "-c", SCRIPT, "deadvein", t.pf.clone(), ANCHOR], true, mut into) }
 
-pub fn listen(t: Tools, on: str, mut into: Vec<std.sys.IoChild>) needs { std.sys.Process } { deadvein.tool.start([t.sudo.clone(), "-n", "/bin/sh", "-c", LISTEN, "deadvein", t.dump.clone(), on.clone(), FILTER], true, mut into) }
+pub fn listen(t: Tools, on: str, mut into: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    deadvein.tool.start([t.sudo.clone(), "-n", "/bin/sh", "-c", LISTEN, "deadvein", t.dump.clone(), FILTER], true, mut into)
+    if into.len_linear() > 0 { tune(mut into[0], on) }
+}
+
+pub fn grabber(t: Tools, mut into: Vec<std.sys.IoChild>) needs { std.sys.Process } { deadvein.tool.start([t.sudo.clone(), "-n", "/bin/sh", "-c", GRAB, "deadvein", t.dump.clone()], true, mut into) }
+
+pub fn names(t: Tools, tool: str, mut into: Vec<std.sys.IoChild>) needs { std.sys.Process } { deadvein.tool.start([t.sudo.clone(), "-n", "/bin/sh", "-c", NAMES, "deadvein", tool.clone()], true, mut into) }
+
+pub fn tell(mut c: std.sys.IoChild, line: str) -> bool {
+    c.write_all(std.bytes.of_str("$line\n")) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+pub fn tune(mut c: std.sys.IoChild, on: str) {
+    for x in std.bytes.of_str(on) { if !((x >= 'a' && x <= 'z') || (x >= '0' && x <= '9')) { return } }
+    c.write_all(std.bytes.of_str("$on\n")) catch { std.sys.IoError { .. } => return }
+}
 
 pub fn reply(mut c: std.sys.IoChild, seconds: u64) -> str {
     let got = std.bytes.Bytes.with_capacity(64)

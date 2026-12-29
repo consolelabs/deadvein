@@ -36,9 +36,13 @@ router.lan,,53,steady,310,840
 softwareupdated|/usr/libexec/softwareupdated|Apple
 updates.orchard.example,US,443,trickle,420,5100
 timed|/usr/libexec/timed|Apple
-time.orchard.example,US,123,trickle,48,48"
+time.orchard.example,US,123,trickle,48,48
+Parley|/Applications/Parley.app|Parley Inc
+relay.parley.example,ZA,443,steady,900,2400,159
+Lantern|/Applications/Lantern.app|Lantern Browser Co
+tiles.wayfinder.example,IN,443,burst,1400,38000,174"
 
-struct Part { app: u64, name: str, code: str, addr: deadvein.ip.Addr, port: u64, style: str, out: u64, coming: u64, sent: u64, got: u64, near: u64, dead: u64, late: bool }
+struct Part { app: u64, name: str, code: str, addr: deadvein.ip.Addr, port: u64, style: str, out: u64, coming: u64, sent: u64, got: u64, near: u64, dead: u64, late: bool, from: u64 }
 
 pub struct Demo { parts: Vec<Part>, who: Map<u32, deadvein.known.Who>, signed: Map<str, str>, tick: u64, asked: u64 }
 
@@ -50,13 +54,13 @@ pub fn Demo.new() -> Demo {
         let a = l.split("|")
         if a.len() == 3 {
             app += 1
-            d.who.insert((400 + app * 37).to_u32(), deadvein.known.Who { key: a[1].clone(), name: a[0].clone(), path: a[1].clone(), via: "" })
+            d.who.insert((400 + app * 37).to_u32(), deadvein.known.Who { key: a[1].clone(), name: a[0].clone(), path: a[1].clone(), via: "", seal: if a[2] == "nobody" { deadvein.known.plain_path(a[1]) } else if a[2] == "Apple" { "apple/com.apple.${a[0]}" } else { "D3ADV31N0$app/example.${deadvein.rules.lower(a[0])}" } })
             d.signed.insert(a[1].clone(), a[2].clone())
             continue
         }
         let p = l.split(",")
         n += 1
-        d.parts.push(Part { app, name: p[0].clone(), code: p[1].clone(), addr: if p[1].is_empty() { deadvein.ip.four(3232235777) } else { deadvein.ip.four(3325256704 + n) }, port: std.num.parse_u64(p[2]) ?? 443, style: p[3].clone(), out: std.num.parse_u64(p[4]) ?? 0, coming: std.num.parse_u64(p[5]) ?? 0, sent: 0, got: 0, near: 50000 + n, dead: 0, late: p.len() > 6 })
+        d.parts.push(Part { app, name: p[0].clone(), code: p[1].clone(), addr: if p[1].is_empty() { deadvein.ip.four(3232235777) } else { deadvein.ip.four(3325256704 + n) }, port: std.num.parse_u64(p[2]) ?? 443, style: p[3].clone(), out: std.num.parse_u64(p[4]) ?? 0, coming: std.num.parse_u64(p[5]) ?? 0, sent: 0, got: 0, near: 50000 + n, dead: 0, late: p.len() > 6 && p[6] == "late", from: if p.len() > 6 { std.num.parse_u64(p[6]) ?? 0 } else { 0 } })
     }
     d
 }
@@ -94,7 +98,7 @@ pub fn Demo.step(mut d: Demo, stopped: std.Set<str>, asking: bool) -> Vec<deadve
     if asking { d.asked += 1 }
     let out: Vec<deadvein.feed.Open> = []
     for i in 0..d.parts.len() {
-        if d.parts[i].late && d.asked < 4 { continue }
+        if (d.parts[i].late && d.asked < 4) || d.tick < d.parts[i].from { continue }
         let udp = d.parts[i].port == 53 || d.parts[i].port == 123
         if stopped.contains(deadvein.names.link_key(!udp, d.parts[i].near, d.parts[i].addr, d.parts[i].port)) {
             d.parts[i].dead += 1
@@ -116,6 +120,36 @@ pub fn Demo.step(mut d: Demo, stopped: std.Set<str>, asking: bool) -> Vec<deadve
         out.push(deadvein.feed.Open { pid, name: "", key: "$pid ${p.near} ${p.name}", flow: deadvein.feed.Flow { tcp: !udp, near: p.near, far: p.addr, port: p.port, linked: true, listening: false, looped: false, coming: p.got, out: p.sent, rtt: if p.code.is_empty() { 2.4 } else { 18.0 + chance(i, 77) * 210.0 } } })
     }
     out
+}
+
+pub fn chart(span: deadvein.history.Span, now: i64) -> deadvein.history.Past needs { deadvein.mac.Sys } {
+    let s = deadvein.history.Sum.new(span)
+    let from = deadvein.history.starts(span, now)
+    s.past.starts = from.clone()
+    let hours: f64 = if span == deadvein.history.Span.Day { 1.0 } else if span == deadvein.history.Span.Year { 90.0 } else { 13.0 }
+    for k in 0..from.len() {
+        let m = deadvein.mac.local(from[k])
+        let awake = if span != deadvein.history.Span.Day { if m.weekday == 0 || m.weekday == 6 { 0.45 } else { 1.0 } } else if m.hour < 7 { 0.05 } else if m.hour < 9 || m.hour > 21 { 0.4 } else { 1.0 }
+        if span == deadvein.history.Span.Year { awake = 0.35 + 0.65 * k.to_f64() / from.len().to_f64() }
+        let more: Vec<deadvein.history.Tally> = []
+        let app = ""
+        let n: u64 = 0
+        for l in CAST.lines() {
+            let a = l.split("|")
+            if a.len() == 3 {
+                app = a[0].clone()
+                continue
+            }
+            let p = l.split(",")
+            n += 1
+            if p.len() > 6 { continue }
+            let own = if app == "nightly-backup" && span == deadvein.history.Span.Day { if m.hour == 3 { 6.0 } else { 0.0 } } else { awake * (0.35 + 1.1 * chance(n * 17 + (from[k] / 3600 % 100000).to_u64(), n)) }
+            let long = hours * 3600.0 * own * 0.16
+            more.push(deadvein.history.Tally { app: app.clone(), server: p[0].clone(), place: p[1].clone(), out: ((std.num.parse_f64(p[4]) ?? 0.0) * long).to_u64(), coming: ((std.num.parse_f64(p[5]) ?? 0.0) * long).to_u64() })
+        }
+        s.add(k, more)
+    }
+    s.done()
 }
 
 pub fn past() -> Vec<deadvein.history.Tally> {

@@ -1,0 +1,15 @@
+namespace deadvein.motion
+
+pub const RIPPLE: f64 = 1.8
+
+pub fn ring(age: f64) -> f64 {
+    if age < 0.0 || age >= RIPPLE { return 0.0 }
+    let left = 1.0 - age / RIPPLE
+    2.0 + 8.0 * (1.0 - left * left)
+}
+
+pub fn age(since: u64) -> f64 {
+    let now = std.perf.now_ns()
+    if since == 0 || since > now { return 0.0 - 1.0 }
+    (now - since).to_f64() / 1000000000.0
+}

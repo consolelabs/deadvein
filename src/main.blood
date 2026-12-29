@@ -2,7 +2,7 @@ namespace deadvein
 
 pub const VERSION: str = "0.1.0"
 
-const HELP: str = "deadvein shows where your Mac bleeds, and stops it.
+const HELP: str = "deadvein shows every connection your Mac makes, and cuts the ones you don't want.
 
   deadvein                  watch every app and server, live
   deadvein now              print what is connected right now
@@ -11,17 +11,25 @@ const HELP: str = "deadvein shows where your Mac bleeds, and stops it.
 
   deadvein deny APP SERVER  write a rule
   deadvein allow APP SERVER
-  deadvein ask APP SERVER
   deadvein rules            list your rules, with numbers
   deadvein rules off 3      turn rule 3 off. also on and rm
   deadvein lists            list your blocklists
   deadvein lists add NAME   turn one on. also rm and update
+  deadvein lists daily NAME update it daily. also hourly, weekly, by-hand
+  deadvein here PROFILE     use a profile whenever you're on this network
+  deadvein dns quad9        encrypt the names you look up. also cloudflare,
+                            mullvad, an https:// or tls:// address, or off
 
-  deadvein guard            block without the screen, until ctrl-c
-  deadvein open             lift every cut
+  deadvein capture APP      save an app's traffic to a file for Wireshark
+
+  deadvein guard            deny without the screen, until ctrl-c
+  deadvein open             let everything through again
+
+deadvein, guard, capture and open ask for your Mac password. in deadvein,
+space skips it and only watches.
 
 a server is a name, *.name for a name and everything below it, an address,
-a range like 10.0.0.0/8, local, or * for anywhere. add :443 for a port, and
+a range like 10.0.0.0/8, local, or * for all. add :443 for a port, and
 tcp, udp, in, out or for=2h after it. an app is a name, a path, or *.
 
   --profile NAME    use the rules under [NAME] too
@@ -29,7 +37,7 @@ tcp, udp, in, out or for=2h after it. an app is a name, a path, or *.
   --days N          how far back history goes, 7 by default
   --json            for now, log, guard and history
   --still           no animation
-  --demo            made-up traffic, nothing real is read or blocked
+  --demo            made-up traffic, nothing real is read or denied
   --version
 "
 
@@ -55,7 +63,7 @@ pub fn parse(all: Vec<str>) -> Options {
     }
     if o.words.len() == 0 { return o }
     let w = o.words[0].clone()
-    let known: Vec<str> = ["now", "log", "history", "deny", "allow", "ask", "rules", "lists", "guard", "open"]
+    let known: Vec<str> = ["now", "log", "history", "deny", "allow", "rules", "lists", "here", "dns", "capture", "guard", "open"]
     if !known.contains(w) { o.wrong = "there is no $w" }
     if o.words.len() > 1 && (w == "now" || w == "log" || w == "history" || w == "guard" || w == "open") { o.wrong = "$w takes no ${o.words[1]}" }
     o
@@ -67,7 +75,7 @@ fn colors() -> deadvein.grid.Colors needs { std.sys.Env } {
     if c == "truecolor" || c == "24bit" { .Full } else { .Few }
 }
 
-fn start(o: Options) -> u8 needs { deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+fn start(o: Options) -> u8 needs { deadvein.names.Cipher, deadvein.dns.Wire, deadvein.dns.Curl, deadvein.metal.Metal, deadvein.mac.Sys, deadvein.sockets.Proc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let own = deadvein.mac.home_of_user()
     let home = std.sys.Env.var_non_empty("HOME") ?? own.clone()
     while home.len() > 1 && home.ends_with("/") { home = home[0..home.len() - 1].clone() }
@@ -86,7 +94,8 @@ fn start(o: Options) -> u8 needs { deadvein.mac.Sys, deadvein.sockets.Proc, std.
             deadvein.kit.complain("the live view needs a terminal. try deadvein now or deadvein log.")
             return 2
         }
-        deadvein.watch.run(s, deadvein.grid.Theme { colors: ink, ground: .Dark }, o.still)
+        let editor = std.sys.Env.var_non_empty("VISUAL") ?? std.sys.Env.var_non_empty("EDITOR") ?? "vi"
+        deadvein.watch.run(s, deadvein.grid.Theme { colors: ink, ground: .Dark }, o.still, editor)
         return 0
     }
     let w = o.words[0].clone()
@@ -97,12 +106,15 @@ fn start(o: Options) -> u8 needs { deadvein.mac.Sys, deadvein.sockets.Proc, std.
     if w == "history" { return deadvein.plain.history(s, t, o.json, o.days, wide) }
     if w == "rules" { return deadvein.plain.rules(s, t, rest) }
     if w == "lists" { return deadvein.plain.lists(s, t, rest) }
+    if w == "here" { return deadvein.plain.here(s, t, rest) }
+    if w == "dns" { return deadvein.plain.dns(s, t, rest) }
+    if w == "capture" { return deadvein.plain.capture(s, t, rest) }
     if w == "open" { return deadvein.plain.lift(s) }
     deadvein.plain.rule(s, t, o.words)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, deadvein.mac.Sys, deadvein.sockets.Proc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, deadvein.names.Cipher, deadvein.dns.Wire, deadvein.dns.Curl, deadvein.metal.Metal, deadvein.mac.Sys, deadvein.sockets.Proc, std.tasks.PoolTasks } {
         let o = parse(std.os.args())
         if o.help {
             deadvein.kit.say(HELP)

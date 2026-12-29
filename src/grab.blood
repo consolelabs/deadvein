@@ -1,0 +1,35 @@
+namespace deadvein.grab
+
+pub struct Grab { app: str, path: str, since: i64, got: u64, pids: str }
+
+pub fn file(home: str, app: str, now: i64) -> str needs { deadvein.mac.Sys } {
+    let name = ""
+    for c in std.bytes.of_str(app) { if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '.' { name.push_byte(c) } }
+    while name.starts_with(".") { name = name[1..name.len()].clone() }
+    "$home/Downloads/${if name.trim().is_empty() { "app" } else { name.trim().clone() }} ${deadvein.mac.day(now)} at ${deadvein.mac.clock(now).replace(":", ".")}.pcapng"
+}
+
+pub fn whole(b: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    while at + 12 <= b.len() {
+        let size = std.bytes.load_u32_le(b, at + 4).to_u64()
+        if size < 12 || size % 4 != 0 || size > 16777216 { return .None }
+        if at + size > b.len() { break }
+        at += size
+    }
+    .Some(at)
+}
+
+pub fn begin(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .CreateNew) catch { std.sys.IoError { .. } => return false }
+    std.sys.Fs.close_quiet(move fd)
+    true
+}
+
+pub fn append(path: str, b: [u8]) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Append) catch { std.sys.IoError { .. } => return false }
+    let ok = true
+    std.sys.Fs.write_all(fd, b) catch { std.sys.IoError { .. } => ok = false }
+    std.sys.Fs.close_quiet(move fd)
+    ok
+}

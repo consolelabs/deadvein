@@ -1,9 +1,14 @@
 namespace deadvein.names
 
 @derive(Copy, Eq)
-pub enum How { None, Lookup, Dns, Tls }
+pub enum How { None, Lookup, Past, Dns, Tls }
 
 pub struct Heard { key: str, addr: deadvein.ip.Addr, name: str, how: How }
+
+pub shareable extern service Cipher {
+    fn mac(kind: u32, @ptr key: [u8], key_len: u64, @ptr data: [u8], len: u64, @ptr mut out: [u8]) = "CCHmac"
+    fn crypt(way: u32, kind: u32, how: u32, @ptr key: [u8], key_len: u64, iv: u64, @ptr data: [u8], len: u64, @ptr mut out: [u8], room: u64, moved: u64) -> i32 = "CCCrypt"
+}
 
 fn at(b: [u8], i: u64) -> u64 { if i < b.len() { b[i].to_u64() } else { 0 } }
 fn two(b: [u8], i: u64) -> u64 { at(b, i) << 8 | at(b, i + 1) }
@@ -71,13 +76,66 @@ pub fn read_dns(b: [u8], mut out: Vec<Heard>) {
         if i + size > b.len() { return }
         if kind == 1 && size == 4 { out.push(Heard { key: "", addr: deadvein.ip.from_bytes(b, i, false), name: asked.clone(), how: .Dns }) }
         if kind == 28 && size == 16 { out.push(Heard { key: "", addr: deadvein.ip.from_bytes(b, i, true), name: asked.clone(), how: .Dns }) }
+        if kind == 65 { read_hints(b, i, i + size, asked, mut out) }
         i += size
     }
 }
 
+fn read_hints(b: [u8], from: u64, end: u64, name: str, mut out: Vec<Heard>) {
+    let i: u64 = 0
+    let _ = dns_name(b, from + 2, mut i)
+    while i + 4 <= end {
+        let kind = two(b, i)
+        let size = two(b, i + 2)
+        i += 4
+        if i + size > end { return }
+        let one: u64 = if kind == 4 { 4 } else if kind == 6 { 16 } else { 0 }
+        if one > 0 { for k in 0..size / one { out.push(Heard { key: "", addr: deadvein.ip.from_bytes(b, i + k * one, kind == 6), name: name.clone(), how: .Dns }) } }
+        i += size
+    }
+}
+
+pub fn read_mdns(b: [u8], mut out: Vec<Heard>) {
+    if b.len() < 12 || at(b, 2) < 128 || two(b, 4) != 0 { return }
+    let i: u64 = 12
+    for _ in 0..std.num.min(two(b, 6) + two(b, 8) + two(b, 10), 64) {
+        let next: u64 = 0
+        let name = clean(dns_name(b, i, mut next))
+        i = next
+        let kind = two(b, i)
+        let size = two(b, i + 8)
+        i += 10
+        if i + size > b.len() { return }
+        if !name.is_empty() && ((kind == 1 && size == 4) || (kind == 28 && size == 16)) { out.push(Heard { key: "", addr: deadvein.ip.from_bytes(b, i, kind == 28), name, how: .Dns }) }
+        i += size
+    }
+}
+
+pub fn read_http(b: [u8]) -> str {
+    let s = std.text.from_utf8_lossy(b[0..std.num.min(b.len(), 2048)])
+    for l in s.split("\r\n") {
+        if l.is_empty() { return "" }
+        if l.len() < 6 { continue }
+        let head = l[0..5].clone()
+        if deadvein.rules.lower(head) != "host:" { continue }
+        let host = l[5..l.len()].trim().clone()
+        let end = host.find(":") ?? host.len()
+        let name = clean(host[0..end])
+        return if deadvein.ip.parse(name).is_some() { "" } else { name }
+    }
+    ""
+}
+
 pub fn read_tls(b: [u8]) -> str {
-    if at(b, 0) != 22 || at(b, 5) != 1 { return "" }
-    let i: u64 = 43
+    if at(b, 0) != 22 || b.len() < 6 { return "" }
+    read_hello(b[5..b.len()])
+}
+
+const HIDDEN: str = "cloudflare-ech.com"
+
+pub fn read_hello(b: [u8]) -> str {
+    if at(b, 0) != 1 { return "" }
+    let i: u64 = 38
     i += 1 + at(b, i)
     i += 2 + two(b, i)
     i += 1 + at(b, i)
@@ -90,15 +148,135 @@ pub fn read_tls(b: [u8]) -> str {
         if kind == 0 {
             let n = two(b, i + 3)
             if at(b, i + 2) != 0 || i + 5 + n > b.len() { return "" }
-            let name = std.text.from_utf8_slice(b[i + 5..i + 5 + n]) catch { std.Malformed { .. } => return "" }
-            return clean(name)
+            let raw = std.text.from_utf8_slice(b[i + 5..i + 5 + n]) catch { std.Malformed { .. } => return "" }
+            let name = clean(raw)
+            return if name == HIDDEN { "" } else { name }
         }
         i += size
     }
     ""
 }
 
-pub fn read_packet(link: u64, b: [u8], mut out: Vec<Heard>) {
+fn hmac(key: Vec<u8>, data: Vec<u8>) -> Vec<u8> needs { Cipher } {
+    let out: Vec<u8> = std.Vec.filled(32u64, 0u8)
+    Cipher.mac(2, key, key.len(), data, data.len(), mut out)
+    out
+}
+
+fn expand(secret: Vec<u8>, label: str, size: u64) -> Vec<u8> needs { Cipher } {
+    let info: Vec<u8> = [0]
+    info.push(size.to_u8())
+    info.push((label.len() + 6).to_u8())
+    info.push_str("tls13 ")
+    info.push_str(label)
+    info.push(0)
+    info.push(1)
+    hmac(secret, info).slice(0, size)
+}
+
+fn blocks(key: Vec<u8>, data: Vec<u8>) -> Vec<u8> needs { Cipher } {
+    let out: Vec<u8> = std.Vec.filled(data.len(), 0u8)
+    if Cipher.crypt(0, 0, 2, key, 16, 0, data, data.len(), mut out, data.len(), 0) != 0 { return [] }
+    out
+}
+
+const SALT_1: [u8; 20] = [56, 118, 44, 247, 245, 89, 52, 179, 77, 23, 154, 230, 164, 200, 12, 173, 204, 187, 127, 10]
+const SALT_2: [u8; 20] = [13, 237, 227, 222, 247, 0, 166, 219, 129, 147, 129, 190, 110, 38, 157, 203, 249, 189, 46, 217]
+
+fn number(b: [u8], mut i: u64) -> u64 {
+    let first = at(b, i)
+    let more = (1u64 << (first >> 6)) - 1
+    let n = first & 63
+    i += 1
+    for _ in 0..more {
+        n = n << 8 | at(b, i)
+        i += 1
+    }
+    n
+}
+
+pub struct Shake { data: Vec<u8>, have: Vec<u8> }
+
+pub fn open_quic(b: [u8]) -> (str, Vec<u8>) needs { Cipher } {
+    let none: Vec<u8> = []
+    let first = at(b, 0)
+    let version = two(b, 1) << 16 | two(b, 3)
+    let second = version == 1798521807
+    if first & 192 != 192 || (version != 1 && !second) || first >> 4 & 3 != (if second { 1u64 } else { 0 }) { return ("", none) }
+    let n = at(b, 5)
+    if n > 20 || b.len() < 60 { return ("", none) }
+    let id: Vec<u8> = []
+    for k in 6..6 + n { id.push(b[k]) }
+    let i = 6 + n
+    i += 1 + at(b, i)
+    let token = number(b, mut i)
+    i += token
+    let size = number(b, mut i)
+    if token > b.len() || i + 20 > b.len() || size < 20 { return ("", none) }
+    let salt: Vec<u8> = []
+    for k in 0u64..20u64 { salt.push(if second { SALT_2[k] } else { SALT_1[k] }) }
+    let secret = expand(hmac(salt, id), "client in", 32)
+    let word = if second { "quicv2" } else { "quic" }
+    let sample: Vec<u8> = []
+    for k in i + 4..i + 20 { sample.push(b[k]) }
+    let mask = blocks(expand(secret, "$word hp", 16), sample)
+    if mask.len() < 16 { return ("", none) }
+    let long = ((b[0] ^ (mask[0] & 15)) & 3).to_u64() + 1
+    let nonce = expand(secret, "$word iv", 12)
+    for k in 0..long { nonce[12 - long + k] = nonce[12 - long + k] ^ b[i + k] ^ mask[1 + k] }
+    let from = i + long
+    let end = std.num.min(i + size - 16, b.len())
+    if end <= from { return ("", none) }
+    let count: Vec<u8> = []
+    for k in 0..(end - from + 15) / 16 {
+        count.append_copy(nonce)
+        count.push_u32_be((k + 2).to_u32())
+    }
+    let key = blocks(expand(secret, "$word key", 16), count)
+    if key.len() < end - from { return ("", none) }
+    for k in from..end { none.push(b[k] ^ key[k - from]) }
+    (std.enc.hex_str(id), none)
+}
+
+pub fn read_quic(b: [u8], mut held: Map<str, Shake>) -> str needs { Cipher } {
+    let (id, plain) = open_quic(b)
+    if plain.len() == 0 { return "" }
+    let p: [u8] = plain
+    let s = held.lookup(id) ?? Shake { data: [], have: [] }
+    let i: u64 = 0
+    while i < p.len() {
+        let kind = number(p, mut i)
+        if kind <= 1 { continue }
+        if kind == 2 || kind == 3 {
+            let _ = number(p, mut i)
+            let _ = number(p, mut i)
+            let ranges = std.num.min(number(p, mut i), 64)
+            for _ in 0..ranges * 2 + 1 + (if kind == 3 { 3u64 } else { 0 }) { let _ = number(p, mut i) }
+            continue
+        }
+        if kind != 6 { break }
+        let to = number(p, mut i)
+        let size = number(p, mut i)
+        if to + size > 16384 || i + size > p.len() { break }
+        while s.data.len() < to + size {
+            s.data.push(0)
+            s.have.push(0)
+        }
+        for k in 0..size {
+            s.data[to + k] = p[i + k]
+            s.have[to + k] = 1
+        }
+        i += size
+    }
+    let ready: u64 = 0
+    while ready < s.have.len() && s.have[ready] == 1 { ready += 1 }
+    let name = read_hello(s.data.view_of()[0..ready])
+    if held.len() > 64 { held = Map.new() }
+    if name.is_empty() { held.insert(id, s) } else { let _ = held.remove(id) }
+    name
+}
+
+pub fn read_packet(link: u64, b: [u8], mut quic: Map<str, Shake>, mut out: Vec<Heard>) needs { Cipher } {
     let i: u64 = 0
     if link == 1 {
         i = 14
@@ -119,26 +297,46 @@ pub fn read_packet(link: u64, b: [u8], mut out: Vec<Heard>) {
         read_dns(b[i + 8..b.len()], mut out)
         return
     }
-    if proto != 6 || two(b, i + 2) != 443 { return }
+    if proto == 17 && two(b, i) == 5353 {
+        read_mdns(b[i + 8..b.len()], mut out)
+        return
+    }
     let near = two(b, i)
-    let data = i + (at(b, i + 12) >> 4) * 4
-    if data >= b.len() { return }
-    let name = read_tls(b[data..b.len()])
-    if !name.is_empty() && from.six == to.six { out.push(Heard { key: link_key(true, near, to, 443), addr: to, name, how: .Tls }) }
+    let port = two(b, i + 2)
+    let name = ""
+    if proto == 17 && port == 443 { name = read_quic(b[i + 8..b.len()], mut quic) }
+    if proto == 6 {
+        let data = i + (at(b, i + 12) >> 4) * 4
+        if data >= b.len() { return }
+        if near == 53 {
+            if data + 2 < b.len() { read_dns(b[data + 2..b.len()], mut out) }
+            return
+        }
+        if port == 443 { name = read_tls(b[data..b.len()]) } else if port == 80 { name = read_http(b[data..b.len()]) }
+    }
+    if !name.is_empty() && from.six == to.six { out.push(Heard { key: link_key(proto == 6, near, to, port), addr: to, name, how: .Tls }) }
 }
 
-pub struct Tap { held: Vec<u8>, link: u64, begun: bool, broken: bool }
+pub struct Tap { held: Vec<u8>, link: u64, begun: bool, broken: bool, lost: bool, clock: u64, quic: Map<str, Shake> }
 
-pub fn Tap.new() -> Tap { Tap { held: [], link: 0, begun: false, broken: false } }
+pub fn Tap.new() -> Tap { Tap { held: [], link: 0, begun: false, broken: false, lost: false, clock: 0, quic: Map.new() } }
 
-pub fn Tap.take(mut t: Tap, more: [u8]) -> Vec<Heard> {
+const MAGIC: u32 = 2712847316
+
+fn Tap.fits(t: Tap, from: u64) -> bool {
+    let at = std.bytes.load_u32_le(t.held, from).to_u64()
+    let size = std.bytes.load_u32_le(t.held, from + 8)
+    std.bytes.load_u32_le(t.held, from + 4) < 1000000 && size <= 4096 && size <= std.bytes.load_u32_le(t.held, from + 12) && at + 60 >= t.clock && at < t.clock + 86400
+}
+
+pub fn Tap.take(mut t: Tap, more: [u8]) -> Vec<Heard> needs { Cipher } {
     let out: Vec<Heard> = []
     if t.broken { return out }
     for x in more { t.held.push(x) }
     let from: u64 = 0
     if !t.begun {
         if t.held.len() < 24 { return out }
-        if std.bytes.load_u32_le(t.held, 0) != 2712847316 {
+        if std.bytes.load_u32_le(t.held, 0) != MAGIC {
             t.broken = true
             return out
         }
@@ -146,15 +344,27 @@ pub fn Tap.take(mut t: Tap, more: [u8]) -> Vec<Heard> {
         t.begun = true
         from = 24
     }
-    while from + 16 <= t.held.len() {
+    while from + 24 <= t.held.len() {
+        if t.lost {
+            if std.bytes.load_u32_le(t.held, from) != MAGIC && !t.fits(from) {
+                from += 1
+                continue
+            }
+            t.lost = false
+        }
+        if std.bytes.load_u32_le(t.held, from) == MAGIC {
+            t.link = std.bytes.load_u32_le(t.held, from + 20).to_u64() & 65535
+            from += 24
+            continue
+        }
         let size = std.bytes.load_u32_le(t.held, from + 8).to_u64()
-        if size > 262144 {
-            t.broken = true
-            t.held.clear()
-            return out
+        if size > 4096 {
+            t.lost = true
+            continue
         }
         if from + 16 + size > t.held.len() { break }
-        read_packet(t.link, t.held.view_of()[from + 16..from + 16 + size], mut out)
+        t.clock = std.bytes.load_u32_le(t.held, from).to_u64()
+        read_packet(t.link, t.held.view_of()[from + 16..from + 16 + size], mut t.quic, mut out)
         from += 16 + size
     }
     if from > 0 { t.held = t.held.slice(from, t.held.len()) }
@@ -180,16 +390,17 @@ pub fn within(site: str, name: str) -> bool {
     name.len() > site.len() + 1 && name.ends_with(site) && name.byte(name.len() - site.len() - 1) == '.'
 }
 
-pub struct Names { links: Map<str, str>, order: Vec<str>, addrs: Map<deadvein.ip.Addr, str>, how: Map<deadvein.ip.Addr, How>, asked: std.Set<deadvein.ip.Addr> }
+pub struct Names { links: Map<str, str>, order: Vec<str>, addrs: Map<deadvein.ip.Addr, str>, how: Map<deadvein.ip.Addr, How>, at: Map<deadvein.ip.Addr, i64>, now: i64, asked: std.Set<deadvein.ip.Addr> }
 
-pub fn Names.new() -> Names { Names { links: Map.new(), order: [], addrs: Map.new(), how: Map.new(), asked: std.Set.new() } }
+pub fn Names.new() -> Names { Names { links: Map.new(), order: [], addrs: Map.new(), how: Map.new(), at: Map.new(), now: 0, asked: std.Set.new() } }
 
 fn rank(h: How) -> u64 {
     match h {
         .None => 0,
         .Lookup => 1,
-        .Dns => 2,
-        .Tls => 3,
+        .Past => 2,
+        .Dns => 3,
+        .Tls => 4,
     }
 }
 
@@ -206,6 +417,35 @@ pub fn Names.hear(mut n: Names, h: Heard) {
     if rank(h.how) < rank(was) { return }
     n.addrs.insert(h.addr, h.name.clone())
     n.how.insert(h.addr, h.how)
+    n.at.insert(h.addr, n.now)
+}
+
+pub fn Names.recall(mut n: Names, text: str, now: i64) {
+    n.now = now
+    for l in text.lines() {
+        let p = l.split("\t")
+        if p.len() != 3 { continue }
+        let since = std.num.parse_i64(p[2]) ?? 0
+        let name = clean(p[1])
+        if since > now || now - since > 86400 || name.is_empty() { continue }
+        if deadvein.ip.parse(p[0]) is .Some(a) {
+            n.addrs.insert(a, name)
+            n.how.insert(a, .Past)
+            n.at.insert(a, since)
+        }
+    }
+}
+
+pub fn Names.text(n: Names) -> str {
+    let out = ""
+    let count: u64 = 0
+    for a in n.addrs.keys() {
+        let how = n.how.lookup(a) ?? How.None
+        if rank(how) < 2 || count >= 8000 { continue }
+        count += 1
+        out.push("${deadvein.ip.show(a)}\t${n.addrs.lookup(a) ?? ""}\t${n.at.lookup(a) ?? 0}\n")
+    }
+    out
 }
 
 pub fn Names.of(n: Names, key: str, a: deadvein.ip.Addr) -> (str, How) {

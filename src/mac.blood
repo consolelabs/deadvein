@@ -27,12 +27,15 @@ pub shareable extern service Sys {
     fn isatty(fd: i32) -> i32 = "isatty"
     fn signal(number: i32, how: u64) -> u64 = "signal"
     fn getuid() -> u32 = "getuid"
+    fn getpid() -> i32 = "getpid"
     fn leave(code: i32) = "_exit"
     fn user(uid: u32) -> u64 = "getpwuid"
     fn strlen(at: u64) -> u64 = "strlen"
     fn copy(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
     fn local(when: When, mut out: Moment) -> u64 = "localtime_r"
     fn path_of(pid: i32, @ptr mut out: [u8], bytes: u32) -> i32 = "proc_pidpath"
+    fn facts(pid: i32, flavor: i32, arg: u64, @ptr mut out: [u8], bytes: i32) -> i32 = "proc_pidinfo"
+    fn sealed(pid: i32, what: u32, @ptr mut out: [u8], bytes: u64) -> i32 = "csops"
     fn owner_of(pid: i32) -> i32 = "responsibility_get_pid_responsible_for_pid"
     fn name_of(@ptr addr: [u8], bytes: u32, @ptr mut host: [u8], room: u32, port: u64, port_room: u32, flags: i32) -> i32 = "getnameinfo"
 }
@@ -47,6 +50,24 @@ pub fn path_of(pid: u32) -> str needs { Sys } {
     let buf: Vec<u8> = std.Vec.filled(4096u64, 0u8)
     if Sys.path_of(pid.to_i32(), mut buf, 4096) <= 0 { return "" }
     text_at(buf, 0, 4096)
+}
+
+pub fn birth(pid: u32) -> u64 needs { Sys } {
+    let out: Vec<u8> = std.Vec.filled(56u64, 0u8)
+    if Sys.facts(pid.to_i32(), 17, 0, mut out, 56) != 56 { return 0 }
+    std.bytes.load_u64_le(out, 16)
+}
+
+pub fn seal_flags(pid: u32) -> Option<u32> needs { Sys } {
+    let out: Vec<u8> = std.Vec.filled(4u64, 0u8)
+    if Sys.sealed(pid.to_i32(), 0, mut out, 4) != 0 { return .None }
+    .Some(std.bytes.load_u32_le(out, 0))
+}
+
+pub fn seal_text(pid: u32, what: u32) -> str needs { Sys } {
+    let out: Vec<u8> = std.Vec.filled(512u64, 0u8)
+    if Sys.sealed(pid.to_i32(), what, mut out, 512) != 0 { return "" }
+    text_at(out, 8, 500)
 }
 
 fn pointed(at: u64) -> str needs { Sys } {
@@ -82,6 +103,14 @@ pub fn day(at: i64) -> str needs { Sys } {
     let m = local(at)
     "${m.year + 1900}-${two(m.month + 1)}-${two(m.day)}"
 }
+
+const DAYS: [str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+pub fn month(at: i64) -> str needs { Sys } { MONTHS[std.num.clamp(local(at).month, 0, 11).to_u64()].clone() }
+pub fn weekday(at: i64) -> str needs { Sys } { DAYS[std.num.clamp(local(at).weekday, 0, 6).to_u64()].clone() }
+pub fn date(at: i64) -> str needs { Sys } { "${local(at).day} ${month(at)}" }
+pub fn hour(at: i64) -> str needs { Sys } { "${two(local(at).hour)}:00" }
 
 pub fn look_up(a: deadvein.ip.Addr) -> str needs { Sys } {
     let s: std.bytes.Bytes = std.bytes.Bytes.with_capacity(28)

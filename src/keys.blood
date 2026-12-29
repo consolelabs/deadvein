@@ -1,0 +1,176 @@
+namespace deadvein.keys
+
+@derive(Copy, Eq)
+pub enum Act { None, Wait, Down, Up, First, Last, HalfDown, HalfUp, PageDown, PageUp, RollDown, RollUp, High, Middle, Low, NextApp, PastApp, Into, Out, Flip, Open, Shut, OpenAll, ShutAll, Centre, ToTop, ToEnd, NextPage, PastPage, ByApp, BySite, ByCountry, Busy, Sent, Received, Name, Enter, Escape, Deny, Allow, Remove, Undo, Redo, Find, Next, Past, Command, Pause, Ask, Profile, Info, Help, New, Edit, Update, Often, Catch, Redraw, Quit, Leave }
+
+@derive(Copy)
+pub struct Press { act: Act, count: u64 }
+
+pub struct Keys { count: u64, lead: u8 }
+
+pub fn Keys.new() -> Keys { Keys { count: 0, lead: 0 } }
+
+pub fn Keys.waiting(k: Keys) -> bool { k.count > 0 || k.lead > 0 }
+
+pub fn Keys.clear(mut k: Keys) {
+    k.count = 0
+    k.lead = 0
+}
+
+fn plain(c: u8) -> Act {
+    match c {
+        'j' => .Down,
+        'k' => .Up,
+        'h' => .Out,
+        'l' => .Into,
+        'G' => .Last,
+        'H' => .High,
+        'M' => .Middle,
+        'L' => .Low,
+        '}' => .NextApp,
+        '{' => .PastApp,
+        ' ' => .Flip,
+        'd' => .Deny,
+        'a' => .Allow,
+        'x' => .Remove,
+        'u' => .Undo,
+        '/' => .Find,
+        'n' => .Next,
+        'N' => .Past,
+        ':' => .Command,
+        'P' => .Pause,
+        'm' => .Ask,
+        'p' => .Profile,
+        'i' => .Info,
+        'K' => .Info,
+        '?' => .Help,
+        'o' => .New,
+        'e' => .Edit,
+        'r' => .Update,
+        't' => .Often,
+        'c' => .Catch,
+        'q' => .Quit,
+        _ => .None,
+    }
+}
+
+fn after(lead: u8, c: u8) -> Act {
+    if lead == 'g' {
+        return match c {
+            'g' => .First,
+            't' => .NextPage,
+            'T' => .PastPage,
+            'a' => .ByApp,
+            's' => .BySite,
+            'c' => .ByCountry,
+            _ => .None,
+        }
+    }
+    if lead == 's' {
+        return match c {
+            'b' => .Busy,
+            's' => .Sent,
+            'r' => .Received,
+            'n' => .Name,
+            _ => .None,
+        }
+    }
+    if lead == 'z' {
+        return match c {
+            'a' => .Flip,
+            'o' => .Open,
+            'c' => .Shut,
+            'R' => .OpenAll,
+            'M' => .ShutAll,
+            'z' => .Centre,
+            't' => .ToTop,
+            'b' => .ToEnd,
+            _ => .None,
+        }
+    }
+    if c == 'Z' || c == 'Q' { .Leave } else { .None }
+}
+
+pub fn Keys.take(mut k: Keys, c: u8) -> Press {
+    if k.lead == 0 {
+        if (c >= '1' && c <= '9') || (c == '0' && k.count > 0) {
+            k.count = std.num.min(k.count * 10 + (c - '0').to_u64(), 9999)
+            return Press { act: .Wait, count: 0 }
+        }
+        if c == 'g' || c == 's' || c == 'z' || c == 'Z' {
+            k.lead = c
+            return Press { act: .Wait, count: 0 }
+        }
+    }
+    let act = if k.lead > 0 { after(k.lead, c) } else { plain(c) }
+    k.own(act)
+}
+
+pub fn Keys.own(mut k: Keys, act: Act) -> Press {
+    let p = Press { act, count: k.count }
+    k.clear()
+    p
+}
+
+pub fn of_ctrl(c: u8) -> Act {
+    match c {
+        'd' => .HalfDown,
+        'u' => .HalfUp,
+        'f' => .PageDown,
+        'b' => .PageUp,
+        'e' => .RollDown,
+        'y' => .RollUp,
+        'n' => .Down,
+        'p' => .Up,
+        'r' => .Redo,
+        'l' => .Redraw,
+        _ => .None,
+    }
+}
+
+pub fn Keys.shown(k: Keys) -> str {
+    let s = if k.count > 0 { "${k.count}" } else { "" }
+    if k.lead > 0 { s.push_byte(k.lead) }
+    s
+}
+
+pub fn more(lead: u8) -> Vec<(str, str)> {
+    if lead == 'g' { return [("g", "first row"), ("a", "by app"), ("s", "by server"), ("c", "by country"), ("t", "next page"), ("T", "previous page")] }
+    if lead == 's' { return [("b", "busiest"), ("s", "most sent"), ("r", "most received"), ("n", "name")] }
+    if lead == 'z' { return [("R", "open all"), ("M", "close all"), ("z", "middle"), ("t", "top"), ("b", "bottom")] }
+    [("Z", "quit")]
+}
+
+pub const MOVE: str = "j k|down, up
+h l|close, open
+gg G|first, last
+{ }|previous, next app
+^d ^u|half a page
+^f ^b|a page
+H M L|top, middle, bottom
+zz zt zb|scroll to here
+5j|a number repeats
+tab|next page"
+
+pub const DO: str = "space|open, or switch on
+enter|open, or edit a rule
+d|deny, dd right away
+a|allow, aa right away
+x|remove the rule
+u ^r|undo, redo
+P|pause or resume
+m|ask about new servers
+p|switch profile
+t|how often, or how long
+c|capture an app to a file
+e|open the rules file"
+
+pub const LOOK: str = "/|find
+n N|next, previous match
+s|sort
+g|group
+zR zM|open all, close all
+i|show or hide info
+:|type a command
+?|this page
+q|quit"

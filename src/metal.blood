@@ -1,0 +1,78 @@
+namespace deadvein.metal
+
+@repr(C)
+pub struct Extent { w: u64, h: u64, d: u64 }
+
+pub shareable extern service Metal {
+    fn device() -> u64 = "MTLCreateSystemDefaultDevice"
+    fn selector(@ptr name: [u8]) -> u64 = "sel_registerName"
+    fn class(@ptr name: [u8]) -> u64 = "objc_getClass"
+    fn enter() -> u64 = "objc_autoreleasePoolPush"
+    fn leave(pool: u64) = "objc_autoreleasePoolPop"
+    fn ask(on: u64, what: u64) -> u64 = "objc_msgSend"
+    fn ask1(on: u64, what: u64, a: u64) -> u64 = "objc_msgSend"
+    fn ask2(on: u64, what: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn ask3(on: u64, what: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn hand(on: u64, what: u64, @ptr data: [u8], bytes: u64, slot: u64) -> u64 = "objc_msgSend"
+    fn spell(on: u64, what: u64, @ptr words: [u8]) -> u64 = "objc_msgSend"
+    fn spread(on: u64, what: u64, all: Extent, one: Extent) -> u64 = "objc_msgSend"
+}
+
+fn ended(s: str) -> str {
+    let out = s.clone()
+    out.push("\0")
+    out
+}
+
+fn selector(s: str) -> u64 needs { Metal } { Metal.selector(std.bytes.of_str(ended(s))) }
+
+fn class(s: str) -> u64 needs { Metal } { Metal.class(std.bytes.of_str(ended(s))) }
+
+fn words(s: str) -> u64 needs { Metal } { Metal.spell(class("NSString"), selector("stringWithUTF8String:"), std.bytes.of_str(ended(s))) }
+
+pub struct Press { device: u64, queue: u64, plan: u64, page: u64, at: u64, room: u64, begin: u64, encoder: u64, set_plan: u64, set_bytes: u64, set_page: u64, spread: u64, stop: u64, commit: u64, wait: u64, state: u64 }
+
+pub fn open(source: str, name: str) -> Option<Press> needs { Metal } {
+    let pool = Metal.enter()
+    defer Metal.leave(pool)
+    let device = Metal.device()
+    if device == 0 { return .None }
+    let library = Metal.ask3(device, selector("newLibraryWithSource:options:error:"), words(source), 0, 0)
+    if library == 0 { return .None }
+    let kernel = Metal.ask1(library, selector("newFunctionWithName:"), words(name))
+    if kernel == 0 { return .None }
+    let plan = Metal.ask2(device, selector("newComputePipelineStateWithFunction:error:"), kernel, 0)
+    let queue = Metal.ask(device, selector("newCommandQueue"))
+    if plan == 0 || queue == 0 { return .None }
+    .Some(Press { device, queue, plan, page: 0, at: 0, room: 0, begin: selector("commandBuffer"), encoder: selector("computeCommandEncoder"), set_plan: selector("setComputePipelineState:"), set_bytes: selector("setBytes:length:atIndex:"), set_page: selector("setBuffer:offset:atIndex:"), spread: selector("dispatchThreads:threadsPerThreadgroup:"), stop: selector("endEncoding"), commit: selector("commit"), wait: selector("waitUntilCompleted"), state: selector("status") })
+}
+
+pub fn Press.print(mut p: Press, w: u64, h: u64, look: [u8], veins: [u8], mut out: Vec<u8>) -> bool needs { Metal, deadvein.mac.Sys } {
+    let pool = Metal.enter()
+    defer Metal.leave(pool)
+    let bytes = w * h * 2
+    if p.room < bytes {
+        if p.page != 0 { let _ = Metal.ask(p.page, selector("release")) }
+        p.page = Metal.ask2(p.device, selector("newBufferWithLength:options:"), bytes, 0)
+        p.room = bytes
+        if p.page == 0 {
+            p.room = 0
+            return false
+        }
+        p.at = Metal.ask(p.page, selector("contents"))
+    }
+    let job = Metal.ask(p.queue, p.begin)
+    let pen = Metal.ask(job, p.encoder)
+    let _ = Metal.ask1(pen, p.set_plan, p.plan)
+    let _ = Metal.hand(pen, p.set_bytes, look, look.len(), 0)
+    let _ = Metal.hand(pen, p.set_bytes, veins, veins.len(), 1)
+    let _ = Metal.ask3(pen, p.set_page, p.page, 0, 2)
+    let _ = Metal.spread(pen, p.spread, Extent { w, h, d: 1 }, Extent { w: 8, h: 8, d: 1 })
+    let _ = Metal.ask(pen, p.stop)
+    let _ = Metal.ask(job, p.commit)
+    let _ = Metal.ask(job, p.wait)
+    if Metal.ask(job, p.state) != 4 { return false }
+    if out.len() < bytes { out = std.Vec.filled(bytes, 0u8) }
+    let _ = deadvein.mac.Sys.copy(mut out, p.at, bytes)
+    true
+}

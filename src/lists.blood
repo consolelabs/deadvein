@@ -1,6 +1,11 @@
 namespace deadvein.lists
 
-pub struct Block { name: str, url: str, on: bool, names: std.Set<str>, spans: Vec<deadvein.ip.Net>, at: i64, hits: u64, trouble: str }
+@derive(Copy, Eq)
+pub enum Every { Hand, Hourly, Daily, Weekly }
+
+pub struct Listing { name: str, url: str, on: bool, every: Every = .Daily }
+
+pub struct Block { name: str, url: str, on: bool, names: std.Set<str>, spans: Vec<deadvein.ip.Net>, at: i64, hits: u64, trouble: str, every: Every = .Daily, tried: i64 = 0 }
 
 pub struct Source { name: str, url: str, about: str }
 
@@ -13,6 +18,48 @@ pub fn known() -> Vec<Source> {
 }
 
 pub fn empty(name: str, url: str, on: bool) -> Block { Block { name: name.clone(), url: url.clone(), on, names: std.Set.new(), spans: [], at: 0, hits: 0, trouble: "" } }
+
+pub fn every_word(e: Every) -> str {
+    match e {
+        .Hand => "by hand",
+        .Hourly => "hourly",
+        .Daily => "daily",
+        .Weekly => "weekly",
+    }
+}
+
+pub fn every_of(s: str) -> Option<Every> {
+    if s == "hourly" { return .Some(Every.Hourly) }
+    if s == "daily" { return .Some(Every.Daily) }
+    if s == "weekly" { return .Some(Every.Weekly) }
+    if s == "hand" || s == "by-hand" { return .Some(Every.Hand) }
+    .None
+}
+
+pub fn every_after(e: Every) -> Every {
+    match e {
+        .Hand => .Hourly,
+        .Hourly => .Daily,
+        .Daily => .Weekly,
+        .Weekly => .Hand,
+    }
+}
+
+fn every_seconds(e: Every) -> i64 {
+    match e {
+        .Hand => 0,
+        .Hourly => 3600,
+        .Daily => 86400,
+        .Weekly => 604800,
+    }
+}
+
+pub fn Block.due(b: Block, now: i64) -> bool {
+    let wait = every_seconds(b.every)
+    b.on && wait > 0 && now - b.at >= wait && now - b.tried >= 900
+}
+
+pub fn Block.listing(b: Block) -> Listing { Listing { name: b.name.clone(), url: b.url.clone(), on: b.on, every: b.every } }
 
 pub fn Block.count(b: Block) -> u64 { b.names.len() + b.spans.len() }
 
@@ -70,37 +117,43 @@ pub fn hit(all: Vec<Block>, name: str, a: Option<deadvein.ip.Addr>) -> Option<u6
     .None
 }
 
-pub fn listed(home: str) -> Vec<(str, str, bool)> needs { std.sys.Fs } {
-    let out: Vec<(str, str, bool)> = []
+pub fn listed(home: str) -> Vec<Listing> needs { std.sys.Fs } {
+    let out: Vec<Listing> = []
     for raw in deadvein.disk.text("${deadvein.disk.settings(home)}/lists").lines() {
         if raw.starts_with("#") { continue }
         let w = deadvein.rules.words(raw)
-        if w.len() >= 2 { out.push((w[0].clone(), w[1].clone(), !(w.len() > 2 && w[2] == "off"))) }
+        if w.len() < 2 { continue }
+        let l = Listing { name: w[0].clone(), url: w[1].clone(), on: true }
+        for i in 2..w.len() { if w[i] == "off" { l.on = false } else if every_of(w[i]) is .Some(e) { l.every = e } }
+        out.push(l)
     }
     out
 }
 
-pub fn save(home: str, all: Vec<(str, str, bool)>) -> bool needs { std.sys.Fs } {
+pub fn save(home: str, all: Vec<Listing>) -> bool needs { std.sys.Fs } {
     let out = ""
-    for x in all { out.push("${x.0} ${x.1}${if x.2 { "" } else { " off" }}\n") }
+    for l in all { out.push("${l.name} ${l.url}${if l.on { "" } else { " off" }}${if l.every == Every.Daily { "" } else if l.every == Every.Hand { " by-hand" } else { " ${every_word(l.every)}" }}\n") }
     deadvein.disk.write("${deadvein.disk.settings(home)}/lists", out)
 }
 
 fn file(home: str, name: str) -> str { "${deadvein.disk.cache(home)}/$name.list" }
 
-pub fn load(home: str, name: str, url: str, on: bool) -> Block needs { std.sys.Fs } {
-    let b = empty(name, url, on)
-    let path = file(home, name)
+pub fn load(home: str, l: Listing) -> Block needs { std.sys.Fs } {
+    let b = empty(l.name, l.url, l.on)
+    b.every = l.every
+    let path = file(home, l.name)
     b.at = deadvein.disk.changed(path) / 1000000000
     if b.at > 0 { b.read(deadvein.disk.text(path)) } else { b.trouble = "not downloaded" }
     b
 }
 
-pub fn fetch(home: str, name: str, url: str) -> str needs { std.sys.Fs, std.sys.Process } {
+pub fn curl(home: str, real: bool) -> str { if real { "/usr/bin/curl" } else { "$home/bin/curl" } }
+
+pub fn fetch(home: str, curl: str, name: str, url: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let path = file(home, name)
     let fresh = "$path.new"
     if !deadvein.disk.write(fresh, "") { return "couldn't write to ${deadvein.disk.short(home, path)}" }
-    let got = deadvein.tool.run(["/usr/bin/curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-filesize", "50000000", "--connect-timeout", "10", "-m", "60", "-o", fresh.clone(), "--", url.clone()], 70)
+    let got = deadvein.tool.run([curl.clone(), "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-filesize", "50000000", "--connect-timeout", "10", "-m", "60", "-o", fresh.clone(), "--", url.clone()], 70)
     if got.code != 0 {
         deadvein.disk.remove(fresh)
         return if got.code == 22 { "the server refused it" } else if got.code == 6 || got.code == 7 || got.code == 28 { "couldn't reach the server" } else { "download failed (curl ${got.code})" }

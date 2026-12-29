@@ -5,7 +5,7 @@ fn addr(s: str) -> deadvein.ip.Addr { deadvein.ip.parse(s) ?? deadvein.ip.four(0
 fn rule(s: str) -> deadvein.rules.Rule {
     match deadvein.rules.read(deadvein.rules.words(s), 1000) {
         .Good { rule: r } => r,
-        .Bad { why } => deadvein.rules.Rule { verb: .Ask, app: "BAD $why", to: .Any },
+        .Bad { why } => deadvein.rules.Rule { verb: .Deny, app: "BAD $why", to: .Any },
     }
 }
 
@@ -139,44 +139,117 @@ test "TLS hellos give names" {
 }
 
 test "a capture stream is read across chunks" {
-    let body = hello("a.example.com")
-    let p: Vec<u8> = []
-    for _ in 0u64..12u64 { p.push(1) }
-    p.push_u16_be(2048)
-    p.push(69)
-    p.push(0)
-    p.push_u16_be((40 + body.len()).to_u16())
-    for x in [0u8, 0, 0, 0, 64, 6, 0, 0, 10, 0, 0, 2, 93, 184, 216, 34] { p.push(x) }
-    p.push_u16_be(50000)
-    p.push_u16_be(443)
-    for x in [0u8, 0, 0, 1, 0, 0, 0, 1, 80, 24, 0, 0, 0, 0, 0, 0] { p.push(x) }
-    p.append_copy(body)
-    let f: Vec<u8> = []
-    f.push_u32_le(2712847316)
-    for _ in 0u64..16u64 { f.push(0) }
-    f.push_u32_le(1)
-    f.push_u32_le(0)
-    f.push_u32_le(0)
-    f.push_u32_le(p.len().to_u32())
-    f.push_u32_le(p.len().to_u32())
-    f.append_copy(p)
-    let t = deadvein.names.Tap.new()
-    let got: Vec<deadvein.names.Heard> = []
-    let at: u64 = 0
-    while at < f.len() {
-        let end = std.num.min(at + 7, f.len())
-        for h in t.take(f.view_of()[at..end]) { got.push(h.clone()) }
-        at = end
+    provide { deadvein.names.Cipher } {
+        let body = hello("a.example.com")
+        let p: Vec<u8> = []
+        for _ in 0u64..12u64 { p.push(1) }
+        p.push_u16_be(2048)
+        p.push(69)
+        p.push(0)
+        p.push_u16_be((40 + body.len()).to_u16())
+        for x in [0u8, 0, 0, 0, 64, 6, 0, 0, 10, 0, 0, 2, 93, 184, 216, 34] { p.push(x) }
+        p.push_u16_be(50000)
+        p.push_u16_be(443)
+        for x in [0u8, 0, 0, 1, 0, 0, 0, 1, 80, 24, 0, 0, 0, 0, 0, 0] { p.push(x) }
+        p.append_copy(body)
+        let f: Vec<u8> = []
+        f.push_u32_le(2712847316)
+        for _ in 0u64..16u64 { f.push(0) }
+        f.push_u32_le(1)
+        f.push_u32_le(0)
+        f.push_u32_le(0)
+        f.push_u32_le(p.len().to_u32())
+        f.push_u32_le(p.len().to_u32())
+        f.append_copy(p)
+        let t = deadvein.names.Tap.new()
+        let got: Vec<deadvein.names.Heard> = []
+        let at: u64 = 0
+        while at < f.len() {
+            let end = std.num.min(at + 7, f.len())
+            for h in t.take(f.view_of()[at..end]) { got.push(h.clone()) }
+            at = end
+        }
+        assert got.len() == 1
+        assert got[0].name == "a.example.com"
+        let names = deadvein.names.Names.new()
+        names.hear(got[0])
+        let (n, how) = names.of(deadvein.names.link_key(true, 50000, addr("93.184.216.34"), 443), addr("93.184.216.34"))
+        assert n == "a.example.com" && how == deadvein.names.How.Tls
+        let junk = deadvein.names.Tap.new()
+        assert junk.take(std.Vec.filled(64u64, 65u8)).len() == 0
+        assert junk.broken
     }
-    assert got.len() == 1
-    assert got[0].name == "a.example.com"
-    let names = deadvein.names.Names.new()
-    names.hear(got[0])
-    let (n, how) = names.of(deadvein.names.link_key(true, 50000, addr("93.184.216.34"), 443), addr("93.184.216.34"))
-    assert n == "a.example.com" && how == deadvein.names.How.Tls
-    let junk = deadvein.names.Tap.new()
-    assert junk.take(std.Vec.filled(64u64, 65u8)).len() == 0
-    assert junk.broken
+}
+
+test "QUIC hellos give names" {
+    provide { deadvein.names.Cipher } {
+        let held: Map<str, deadvein.names.Shake> = Map.new()
+        let one = hex("cc00000001088394c8f03e5157080000408a60716152d1b1c928d7689f05ec113ebd4c722ab5e604e67b8becd2c5f660b4cfb5217802243479df945d2cf7bcd21c2608c4c61f15b23a8ee3157bb34a129aa657a3b74f1ba9735906ad9ef03b1effdb37b0a7b1fd57c61ded00cbb9fbb97c650e2b7acb05876c2feefcb2df671330c83711b3a043dc02a8ea62e9e8d7c4737e92979dd04f82ed0b07d1")
+        assert deadvein.names.read_quic(one, mut held) == "video.example.com"
+        assert deadvein.names.read_quic(hex("cc00000001088394c8f03e51570800404609090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909404cee3bd6b7b5648001fb30803c7cc22a185dde842d8213e1ebfec2f265b0ccb2267f0523337ed8935a2bf0bbd51c260ad7c71e15b21f84e9157bb34a12f185624d9f3625928550fad3e72da146"), mut held) == ""
+        assert deadvein.names.read_quic(hex("c100000001088394c8f03e51570800004073a41ae9a2f91fe93e287587bd8366356e513dbac8adb83e754705ca91a7f8b4de546448318b3b520c241fdfeaeafa8fe799bb22c72644ed69c2de41dbcc918a3f7103e5820434c50b1507b968e34851b2f01bdb2c58c73d8ee2d82c0a3319303cb8ac72a02c1c63c7457735785f756f016ccd72"), mut held) == "video.example.com"
+        assert deadvein.names.read_quic(hex("d96b3343cf0a0102030405060708090a00004090fea7eaffd1d386f5c5344f0f6a77116229e5ddfaec889a6e2d028881f14be90fedf3f51d53e9a0326479c3b81831bfbfad70751f433c772587b83d9e4d4df0da21910367c357d53b0f9ba5d978aaf4c0c1de0762a8d9d84fb4449e7cdd05d60348656275240d660ee31d0dbc062e1651abffa4ba04533a5d5d73a9184f0faf7eec95bfc3ae22968d2cee0316028a2cbb"), mut held) == "second.example.com"
+        for n in 0..one.len() { let _ = deadvein.names.read_quic(one.view_of()[0..n], mut held) }
+        one[20] = one[20] ^ 255
+        assert deadvein.names.read_quic(one, mut held) == ""
+    }
+}
+
+test "web requests and local answers give names" {
+    assert deadvein.names.read_http(std.bytes.of_str("GET / HTTP/1.1\r\nAccept: */*\r\nhost:  Old.Example.com:80\r\n\r\nHost: b.example")) == "old.example.com"
+    assert deadvein.names.read_http(std.bytes.of_str("GET / HTTP/1.1\r\nHost: 203.0.113.4\r\n\r\n")) == ""
+    assert deadvein.names.read_http(std.bytes.of_str("GET / HTTP/1.1\r\n\r\nHost: b.example")) == ""
+    let out: Vec<deadvein.names.Heard> = []
+    deadvein.names.read_mdns(hex("0000 8400 0000 0001 0000 0000 07 7072696e746572 05 6c6f63616c 00 0001 8001 00000078 0004 c0a80109"), mut out)
+    assert out.len() == 1 && out[0].name == "printer.local" && deadvein.ip.show(out[0].addr) == "192.168.1.9"
+    let hints: Vec<deadvein.names.Heard> = []
+    deadvein.names.read_dns(hex("abcd 8180 0001 0001 0000 0000 03 777777 07 6578616d706c65 03 636f6d 00 0041 0001 c00c 0041 0001 00000e10 0016 0001 00 0001 0003 026832 0004 0008 01020304 05060708"), mut hints)
+    assert hints.len() == 2 && hints[0].name == "www.example.com" && deadvein.ip.show(hints[1].addr) == "5.6.7.8"
+    assert deadvein.names.read_tls(hello("cloudflare-ech.com")) == ""
+}
+
+fn record(p: Vec<u8>, at: u32) -> Vec<u8> {
+    let r: Vec<u8> = []
+    r.push_u32_le(at)
+    r.push_u32_le(5)
+    r.push_u32_le(p.len().to_u32())
+    r.push_u32_le(p.len().to_u32())
+    r.append_copy(p)
+    r
+}
+
+test "a capture goes on after the network changes" {
+    provide { deadvein.names.Cipher } {
+        let head: Vec<u8> = []
+        head.push_u32_le(2712847316)
+        for _ in 0u64..16u64 { head.push(0) }
+        head.push_u32_le(1)
+        let p: Vec<u8> = hex("0101010101010101010101010800 4500 0053 0000 0000 4011 0000 c0a80101 c0a80102 0035 c350 003f 0000 abcd 8180 0001 0001 0000 0000 03 777777 07 6578616d706c65 03 636f6d 00 0001 0001 c00c 0001 0001 0000003c 0004 5db8d822")
+        let all: Vec<u8> = []
+        all.append_copy(head)
+        all.append_copy(record(p, 1700000000))
+        all.append_copy(head)
+        all.append_copy(record(p, 1700000001))
+        all.append_copy(record(p, 1700000002).slice(0, 30))
+        all.append_copy(head)
+        for k in 0u32..6u32 { all.append_copy(record(p, 1700000003 + k)) }
+        let t = deadvein.names.Tap.new()
+        let got = t.take(all).len()
+        assert got >= 6 && !t.broken
+    }
+}
+
+test "names are remembered for a day" {
+    let n = deadvein.names.Names.new()
+    n.recall("1.2.3.4\ta.example.com\t99000\n1.2.3.5\told.example.com\t1000\n1.2.3.6\tbad name\t99000\nnonsense\n", 100000)
+    let (name, how) = n.of("", addr("1.2.3.4"))
+    assert name == "a.example.com" && how == deadvein.names.How.Past
+    assert n.of("", addr("1.2.3.5")).0 == "" && n.of("", addr("1.2.3.6")).0 == ""
+    n.hear(deadvein.names.Heard { key: "", addr: addr("1.2.3.4"), name: "guess.example.com", how: .Lookup })
+    assert n.of("", addr("1.2.3.4")).0 == "a.example.com"
+    n.hear(deadvein.names.Heard { key: "", addr: addr("1.2.3.4"), name: "b.example.com", how: .Dns })
+    n.hear(deadvein.names.Heard { key: "", addr: addr("1.2.3.7"), name: "guess.example.com", how: .Lookup })
+    assert n.text() == "1.2.3.4\tb.example.com\t100000\n"
 }
 
 test "sites are the part people know" {
@@ -189,7 +262,7 @@ test "sites are the part people know" {
 }
 
 test "rules read and write the same line" {
-    for s in ["deny Slack *", "allow \"Google Chrome\" *.example.com:443 tcp out", "deny * 10.0.0.0/8", "deny curl [2001:db8::]:80-90 udp", "ask Mail local in", "deny Slack example.com until=2000 off"] { assert rule(s).line() == s }
+    for s in ["deny Slack *", "allow \"Google Chrome\" *.example.com:443 tcp out", "deny * 10.0.0.0/8", "deny curl [2001:db8::]:80-90 udp", "allow Mail local in", "deny Slack example.com until=2000 off"] { assert rule(s).line() == s }
     assert rule("deny Slack").line() == "deny Slack *"
     assert rule("deny any EXAMPLE.com").line() == "deny * example.com"
     assert rule("deny Slack * for=2h").until == 8200
@@ -197,7 +270,8 @@ test "rules read and write the same line" {
 
 test "bad rules say why" {
     assert wrong("deny") == "a rule needs an app, like: deny Slack sentry.io"
-    assert wrong("stop Slack") == "a rule starts with deny, allow or ask, not stop"
+    assert wrong("stop Slack") == "a rule starts with deny or allow, not stop"
+    assert wrong("ask Slack") == "a rule starts with deny or allow, not ask"
     assert wrong("deny Slack bad;name.com") == "bad;name.com isn't a server, address or range"
     assert wrong("deny Slack example.com:0") == "0 isn't a port from 1 to 65535"
     assert wrong("deny Slack example.com:99999") == "99999 isn't a port from 1 to 65535"
@@ -209,7 +283,10 @@ test "the most exact rule wins" {
     let c = case("Slack", "edge.slack.example", "1.2.3.4", 443)
     assert verdict(["deny Slack *", "allow Slack *.slack.example"], c) == "allow"
     assert verdict(["allow Slack *.slack.example", "deny Slack edge.slack.example"], c) == "deny"
-    assert verdict(["allow Slack edge.slack.example", "deny * 1.2.3.0/24"], c) == "deny"
+    assert verdict(["allow Slack edge.slack.example", "deny * 1.2.3.0/24"], c) == "allow"
+    assert verdict(["allow Slack *", "deny * edge.slack.example", "deny * 1.2.3.4"], c) == "allow"
+    assert verdict(["deny Slack *", "allow * edge.slack.example"], c) == "deny"
+    assert verdict(["allow Slack *", "deny Slack edge.slack.example"], c) == "deny"
     assert verdict(["deny * 1.2.3.0/24", "allow Slack 1.2.3.4"], c) == "allow"
     assert verdict(["deny * *", "allow Slack *"], c) == "allow"
     assert verdict(["allow Slack *", "deny Slack *"], c) == "deny"
@@ -370,4 +447,367 @@ test "light and dark backgrounds are told apart" {
     assert deadvein.term.ground_in("\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\") == deadvein.term.Ground.Dark
     assert deadvein.term.ground_in("\x1b]11;rgb:f4f4/f4f4/f4f4\x07") == deadvein.term.Ground.Light
     assert deadvein.term.ground_in("") == deadvein.term.Ground.Dark
+}
+
+fn typed(s: str) -> Vec<deadvein.keys.Press> {
+    let k = deadvein.keys.Keys.new()
+    let out: Vec<deadvein.keys.Press> = []
+    for c in std.bytes.of_str(s) {
+        let p = k.take(c)
+        if p.act != deadvein.keys.Act.Wait { out.push(p) }
+    }
+    out
+}
+
+test "keys read like vim" {
+    let p = typed("j12Ggg3gt10jzz")
+    assert p.len() == 6
+    assert p[0].act == deadvein.keys.Act.Down && p[0].count == 0
+    assert p[1].act == deadvein.keys.Act.Last && p[1].count == 12
+    assert p[2].act == deadvein.keys.Act.First && p[2].count == 0
+    assert p[3].act == deadvein.keys.Act.NextPage && p[3].count == 3
+    assert p[4].act == deadvein.keys.Act.Down && p[4].count == 10
+    assert p[5].act == deadvein.keys.Act.Centre
+    let q = typed("ssgxZZ0")
+    assert q.len() == 4
+    assert q[0].act == deadvein.keys.Act.Sent && q[1].act == deadvein.keys.Act.None && q[2].act == deadvein.keys.Act.Leave && q[3].act == deadvein.keys.Act.None
+    let k = deadvein.keys.Keys.new()
+    let _ = k.take('5')
+    let _ = k.take('g')
+    assert k.waiting() && k.shown() == "5g"
+    k.clear()
+    assert !k.waiting()
+}
+
+test "a line is edited by whole characters" {
+    let f = deadvein.line.Field.new("deny ")
+    for c in std.bytes.of_str("Café x") { f.put(c) }
+    assert f.text == "deny Café x"
+    f.rub()
+    f.rub()
+    f.rub()
+    assert f.text == "deny Caf"
+    f.home()
+    f.right()
+    f.put('_')
+    assert f.text == "d_eny Caf"
+    f.end()
+    f.rub_word()
+    assert f.text == "d_eny "
+    f.rub_all()
+    assert f.text == "" && f.at == 0
+    f.rub()
+    f.left()
+    f.right()
+    assert f.text == ""
+}
+
+fn offered(s: str) -> str {
+    let apps: Vec<(str, Vec<str>)> = [("Parley", ["edge.parley.example", "203.0.113.7"]), ("Night Mail", ["smtp.courier.example"])]
+    let out = ""
+    for o in deadvein.line.offers(s, deadvein.line.Known { apps, profiles: ["cafe"] }) { out.push("${o.text}|") }
+    out
+}
+
+test "commands complete as they are typed" {
+    assert offered("so") == "sort |sound |"
+    assert offered("dns q") == "dns quad9|"
+    assert offered("capture pa") == "capture Parley|"
+    assert offered("deny ni") == "deny \"Night Mail\" |"
+    assert offered("deny Parley ed") == "deny Parley edge.parley.example|"
+    assert offered("deny Parley 203") == "deny Parley 203.0.113.7|"
+    assert offered("sort se") == "sort sent|"
+    assert offered("profile ") == "profile cafe|profile none|"
+    assert offered("sort sent") == ""
+    assert offered("zzz") == ""
+}
+
+test "commands are read" {
+    assert match deadvein.line.read("12") { .Row { n } => n == 12, _ => false }
+    assert match deadvein.line.read("sort sent") { .Sort { by } => by == "sent", _ => false }
+    assert match deadvein.line.read("by country") { .Group { by } => by == "country", _ => false }
+    assert match deadvein.line.read("q!") { .Leave => true, _ => false }
+    assert match deadvein.line.read("deny Parley *") { .Rule { words } => words.len() == 3, _ => false }
+    assert match deadvein.line.read("sort sideways") { .Bad { why } => why.contains("busy"), _ => false }
+    assert match deadvein.line.read("dance") { .Bad { why } => why == "there is no dance", _ => false }
+}
+
+test "undo says what it did" {
+    let a: Vec<deadvein.rules.Rule> = [rule("deny Parley *")]
+    let b: Vec<deadvein.rules.Rule> = [rule("deny Parley *"), rule("allow Kiln *.kiln.example")]
+    assert deadvein.rules.changes(a, a) == "nothing changed"
+    assert deadvein.rules.changes(b, a) == "took back allow Kiln to kiln.example and below"
+    assert deadvein.rules.changes(a, b) == "brought back allow Kiln to kiln.example and below"
+    let c: Vec<deadvein.rules.Rule> = [rule("allow Parley *")]
+    assert deadvein.rules.changes(c, a) == "back to deny Parley to all servers"
+}
+
+test "the graph's ticks are round and sit where the data does" {
+    for n in [(0u64, 1000u64), (1000, 1000), (1001, 2000), (2800000, 4000000), (4000001, 8000000), (8100000, 10000000), (999999999, 1000000000)] { assert deadvein.pages.crest(n.0) == n.1 }
+    for half in [8u64, 12, 16, 20] {
+        assert deadvein.pages.climb(4000000, 4000000, half) == half
+        assert deadvein.pages.climb(1000000, 4000000, half) == half / 2
+    }
+    assert deadvein.pages.climb(0, 1000, 20) == 0
+    assert deadvein.pages.climb(1, 1000000, 20) == 1
+}
+
+test "a ripple grows and leaves" {
+    assert deadvein.motion.ring(-1.0) == 0.0
+    assert deadvein.motion.ring(1.0) > deadvein.motion.ring(0.2)
+    assert deadvein.motion.ring(deadvein.motion.RIPPLE) == 0.0
+    assert deadvein.motion.age(0) < 0.0
+}
+
+test "every explainer fits in eighty columns" {
+    let all: Vec<deadvein.look.Page> = [.Rules, .Lists, .Log, .Help]
+    for p in all {
+        let a = deadvein.figure.about(p)
+        assert !a.0.is_empty() && deadvein.grid.cells(a.0) <= 36
+        assert deadvein.grid.cells(a.0) + deadvein.grid.cells(a.1) + 2 <= 76
+    }
+}
+
+test "blood speeds up with traffic and stops without it" {
+    assert deadvein.figure.force(0) == 0.0
+    assert deadvein.figure.force(1) == 0.15
+    assert deadvein.figure.force(1000000) > deadvein.figure.force(1000)
+    let b = deadvein.figure.Body.new()
+    let one = b.flow("a", 1.0, 0.0, 0.016, false)
+    assert one.out == 1.0 && one.back == 0.0
+    let slow = b.flow("a", 0.0, 0.0, 0.016, false)
+    assert slow.out < 1.0 && slow.out > 0.9
+    for _ in 0u64..200u64 { let _ = b.flow("a", 0.0, 0.0, 0.016, false) }
+    assert b.flow("a", 0.0, 0.0, 0.016, false).out == 0.0
+    let still = b.flow("a", 0.5, 0.5, 0.016, true)
+    assert still.out == 0.5 && still.went == b.flow("a", 0.5, 0.5, 0.016, true).went
+}
+
+test "the logo fits its box" {
+    let g = deadvein.grid.Grid.new()
+    g.begin(deadvein.term.Size { rows: 8, cols: 60 })
+    deadvein.mark.draw(mut g, 2, 1)
+    let last: u64 = 0
+    let low: u64 = 0
+    for y in 0u64..8u64 { for x in 0u64..60u64 { if g.now[y * 60 + x].glyph != 32 {
+        last = std.num.max(last, x)
+        low = std.num.max(low, y)
+    } } }
+    assert last == 2 + deadvein.mark.WIDTH - 1
+    assert low == deadvein.mark.HEIGHT
+}
+
+test "allowing an app turns off what it was denied" {
+    let s = deadvein.rules.load("deny Kiln crash.kiln.example\ndeny /Applications/Kiln.app *:80\ndeny Parley *\ndeny * ads.example\nallow Kiln api.other.example\n", 0)
+    let one = rule("allow Kiln *")
+    let _ = s.add(one)
+    assert s.overrule(one, "", 0).off == 2
+    let on: Vec<str> = []
+    for r in s.rules { if r.on { on.push(r.line()) } }
+    assert std.text.join(on, "|") == "deny Parley *|deny * ads.example|allow Kiln api.other.example|allow Kiln *"
+}
+
+test "a rule for any app reaches apps with their own rules" {
+    let s = deadvein.rules.load("allow Kiln *.kiln.example\nallow Parley *\nallow Courier mail.example\ndeny Overtone *\nallow * api.kiln.example\nallow Slack api.kiln.example\n", 0)
+    let one = rule("deny * *.kiln.example")
+    let _ = s.add(one)
+    let got = s.overrule(one, "", 0)
+    assert got.off == 3 && got.added == ["Parley"]
+    assert got.words() == "3 older rules are off now. also set for Parley"
+    let on: Vec<str> = []
+    for r in s.rules { if r.on { on.push(r.line()) } }
+    assert std.text.join(on, "|") == "allow Parley *|allow Courier mail.example|deny Overtone *|deny * *.kiln.example|deny Parley *.kiln.example"
+    for app in ["Kiln", "Parley", "Slack", "Overtone", "Other"] { assert deadvein.rules.judge(s.rules, case(app, "api.kiln.example", "1.2.3.4", 443), "", 0) is .Some(k) && s.rules[k].verb == deadvein.rules.Verb.Deny }
+}
+
+test "denying an app turns off what it was allowed" {
+    let s = deadvein.rules.load("allow Kiln *.kiln.example\nallow Parley *\nallow * local\nallow Kiln api.other.example off\n", 0)
+    let one = rule("deny Kiln *")
+    let _ = s.add(one)
+    assert s.overrule(one, "", 0).off == 1
+    let on: Vec<str> = []
+    for r in s.rules { if r.on { on.push(r.line()) } }
+    assert std.text.join(on, "|") == "allow Parley *|allow * local|deny Kiln *"
+    assert s.overrule(rule("deny * *"), "", 0).off == 0
+    let t = deadvein.rules.load("allow Kiln a.kiln.example\nallow Kiln b.example\nallow Kiln 10.1.2.3\n", 0)
+    assert t.overrule(rule("deny Kiln *.kiln.example"), "", 0).off == 1 && !t.rules[0].on
+    assert t.overrule(rule("deny Kiln 10.0.0.0/8"), "", 0).off == 1 && !t.rules[2].on && t.rules[1].on
+}
+
+test "lists are updated when they are due" {
+    let b = deadvein.lists.empty("test", "https://lists.example/a", true)
+    b.at = 100000
+    assert !b.due(100000 + 86399) && b.due(100000 + 86400)
+    b.tried = 100000 + 86400
+    assert !b.due(100000 + 87000) && b.due(100000 + 87300)
+    b.tried = 0
+    b.every = .Hourly
+    assert b.due(100000 + 3600)
+    b.every = .Weekly
+    assert !b.due(100000 + 604799) && b.due(100000 + 604800)
+    b.every = .Hand
+    assert !b.due(9000000)
+    b.every = .Hourly
+    b.on = false
+    assert !b.due(9000000)
+    let e = deadvein.lists.Every.Hand
+    for w in ["hourly", "daily", "weekly", "by hand"] {
+        e = deadvein.lists.every_after(e)
+        assert deadvein.lists.every_word(e) == w
+    }
+    assert deadvein.lists.every_of("yearly").is_none()
+}
+
+test "networks are known by their router" {
+    assert deadvein.network.whole("2:AB:0:1:c:ff") == "02:ab:00:01:0c:ff"
+    for s in ["", "1:2:3:4:5", "1:2:3:4:5:g", "ff:ff:ff:ff:ff:ff", "0:0:0:0:0:0", "111:2:3:4:5:6"] { assert deadvein.network.whole(s).is_empty() }
+    assert deadvein.network.router("? (10.0.0.1) at 2:ab:0:1:c:ff on en0 ifscope [ethernet]") == "02:ab:00:01:0c:ff"
+    assert deadvein.network.router("10.0.0.1 (10.0.0.1) -- no entry").is_empty()
+    assert deadvein.network.field("   route to: default\n    gateway: 10.0.0.1\n  interface: en0\n", "gateway") == "10.0.0.1"
+    let all = deadvein.network.parse("# mine\n2:ab:0:1:c:ff cafe \"corner cafe\"\nnonsense x\n02:00:00:00:00:09 none\n")
+    assert all.len() == 2 && all[0].profile == "cafe" && all[0].label == "corner cafe" && all[1].profile.is_empty()
+    let more = deadvein.network.put(all, deadvein.network.Place { id: "02:ab:00:01:0c:ff", profile: "", label: "" })
+    assert more.len() == 2 && more[0].profile.is_empty() && more[0].label == "corner cafe"
+    assert deadvein.network.text(more) == "02:ab:00:01:0c:ff none \"corner cafe\"\n02:00:00:00:00:09 none\n"
+}
+
+fn one(app: str, server: str, out: u64, coming: u64) -> deadvein.history.Tally { deadvein.history.Tally { app: app.clone(), server: server.clone(), place: "", out, coming } }
+
+test "history bars add up to the totals" {
+    let s = deadvein.history.Sum.new(.Week)
+    s.add(0, [one("A", "x.example", 5, 1), one("B", "y.example", 100, 0)])
+    s.add(6, [one("A", "x.example", 7, 2), one("A", "z.example", 1, 400)])
+    let p = s.done()
+    assert p.out[0] == 105 && p.coming[6] == 402 && p.out.len() == 7
+    assert p.lines[0].app == "A" && p.lines[0].sent == 13 && p.lines[0].got == 403
+    assert p.lines[0].servers[0].server == "z.example" && p.lines[0].servers[1].out == 12
+    assert p.lines[1].out[0] == 100 && p.lines[1].out[6] == 0
+}
+
+test "days start and end where the clock says" {
+    provide { deadvein.mac.Sys } {
+        let now: i64 = 1766900000
+        for s in [deadvein.history.Span.Week, deadvein.history.Span.Month, deadvein.history.Span.Year] {
+            let all = deadvein.history.starts(s, now)
+            assert all.len() == deadvein.history.bars(s)
+            let each: i64 = if s == deadvein.history.Span.Year { 7 } else { 1 }
+            assert deadvein.mac.day(all[all.len() - 1] + (each - 1) * 86400) == deadvein.mac.day(now)
+        }
+        let hours = deadvein.history.starts(.Day, now)
+        assert hours.len() == 24 && hours[23] <= now && hours[23] + 3600 > now
+    }
+}
+
+fn sealed(app: str, seal: str) -> deadvein.rules.Case {
+    let c = case(app, "a.example", "203.0.113.5", 443)
+    c.seal = seal.clone()
+    c
+}
+
+fn pinned(s: str, from: str) -> deadvein.rules.Rule {
+    let r = rule(s)
+    r.from = from.clone()
+    r.id = 1
+    r
+}
+
+fn fate(r: deadvein.rules.Rule, c: deadvein.rules.Case) -> deadvein.book.Fate { deadvein.book.decide([r.clone(), rule("deny * *.other.example")], [], c, "", 1000).fate }
+
+test "a rule follows an app's signature" {
+    let allow = pinned("allow Lantern *", "TEAM1/lantern")
+    let deny = pinned("deny Lantern *", "TEAM1/lantern")
+    assert fate(allow, sealed("Lantern", "TEAM1/lantern")) == deadvein.book.Fate.Kept
+    assert fate(allow, sealed("Lantern", "TEAM1/lantern.helper")) == deadvein.book.Fate.Kept
+    assert fate(allow, sealed("Lantern", "?")) == deadvein.book.Fate.Kept
+    assert fate(allow, sealed("Lantern", "TEAM2/lantern")) == deadvein.book.Fate.Ask
+    assert fate(allow, sealed("Lantern", "path:/tmp/Lantern")) == deadvein.book.Fate.Ask
+    assert fate(allow, sealed("Renamed", "TEAM1/lantern")) == deadvein.book.Fate.Kept
+    assert fate(allow, sealed("Renamed", "TEAM1/other")) == deadvein.book.Fate.Free
+    assert fate(deny, sealed("Lantern", "TEAM2/lantern")) == deadvein.book.Fate.Cut
+    assert fate(deny, sealed("Renamed", "TEAM1/lantern")) == deadvein.book.Fate.Cut
+    assert fate(deny, sealed("Renamed", "TEAM1/other")) == deadvein.book.Fate.Free
+    let both = pinned("allow Lantern *", "TEAM1/lantern|TEAM2/lantern")
+    assert fate(both, sealed("Lantern", "TEAM2/lantern")) == deadvein.book.Fate.Kept
+    assert deadvein.known.plain_path("/opt/homebrew/Cellar/node/22.1.0/bin/node") == "path:/opt/homebrew/Cellar/node/*/bin/node"
+    assert deadvein.known.tame("apple/com.apple.timed", "timed") && !deadvein.known.tame("apple/com.apple.curl", "curl") && !deadvein.known.tame("TEAM1/timed", "timed")
+}
+
+test "a rule for any app never cuts name lookups" {
+    let c = case("mDNSResponder", "", "192.168.1.1", 53)
+    c.path = "/usr/sbin/mDNSResponder"
+    assert deadvein.book.decide([rule("deny * local")], [], c, "", 1000).fate == deadvein.book.Fate.Free
+    assert deadvein.book.decide([rule("deny mDNSResponder local")], [], c, "", 1000).fate == deadvein.book.Fate.Cut
+    c.port = 5353
+    assert deadvein.book.decide([rule("deny * local")], [], c, "", 1000).fate == deadvein.book.Fate.Cut
+}
+
+const DNS_STATE: str = "DNS configuration
+
+resolver #1
+  search domain[0] : hall.example
+  nameserver[0] : 127.0.0.1
+  port     : 5353
+  if_index : 14 (en0)
+  flags    : Supplemental, Request A records
+
+resolver #2
+  nameserver[0] : 192.0.2.1
+  nameserver[1] : 192.0.2.2
+  if_index : 14 (en0)
+  flags    : Request A records
+
+resolver #3
+  domain   : ts.example
+  nameserver[0] : 100.100.100.100
+  if_index : 44 (utun4)
+  flags    : Supplemental, Request A records
+
+DNS configuration (for scoped queries)
+
+resolver #1
+  nameserver[0] : 192.0.2.9
+"
+
+test "the Mac's name servers are read" {
+    let all = deadvein.dns.resolvers(DNS_STATE)
+    assert all.len() == 3 && all[0].port == 5353 && all[0].search[0] == "hall.example" && all[2].on == "utun4" && all[2].domain == "ts.example"
+    assert deadvein.dns.first(all, 5353) && !deadvein.dns.first(all, 9)
+    assert !deadvein.dns.rival(all, 5353) && deadvein.dns.rival(all, 9)
+    assert std.text.join(deadvein.dns.old(all, 5353), " ") == "192.0.2.1 192.0.2.2"
+    let tunnel = all.slice(1, 3)
+    assert !deadvein.dns.rival(tunnel, 0)
+    tunnel[0].on = "utun7"
+    assert deadvein.dns.rival(tunnel, 0)
+}
+
+test "deadvein never cuts itself" {
+    assert deadvein.book.decide([rule("deny * *")], [], sealed("deadvein", "own"), "", 1000).fate == deadvein.book.Fate.Free
+    assert deadvein.book.decide([rule("deny * *")], [], sealed("deadvein", "?"), "", 1000).fate == deadvein.book.Fate.Cut
+}
+
+test "names on your own network stay there" {
+    for s in ["printer", "nas.local", "router.lan", "9.1.168.192.in-addr.arpa", "1.0.20.172.in-addr.arpa", "printer.hall.example"] { assert deadvein.dns.near(s, ["Hall.example"]) }
+    for s in ["example.com", "notlan", "lan.example.com", "1.0.32.172.in-addr.arpa", "8.8.8.8.in-addr.arpa", "hall.example.com"] { assert deadvein.dns.near(s, ["Hall.example"]) == !s.contains(".") }
+    assert deadvein.dns.asked(deadvein.dns.question("example.com")) == "example.com"
+    assert deadvein.dns.asked([0, 0, 0]) == ""
+}
+
+test "only encrypted name servers are taken" {
+    for s in ["quad9", "cloudflare", "mullvad", "https://dns.example/dns-query", "tls://dns.example"] { assert deadvein.dns.pick(s, true).is_some() }
+    for s in ["", "nope", "http://127.0.0.1:1/x", "https://", "https://a b/", "dns.example"] { assert deadvein.dns.pick(s, true).is_none() }
+    assert deadvein.dns.host("https://dns.example:8443/dns-query") == "dns.example" && deadvein.dns.host("tls://dns.example") == "dns.example"
+}
+
+test "a capture is cut at whole blocks" {
+    let b: Vec<u8> = []
+    b.push_u32_le(6)
+    b.push_u32_le(16)
+    b.push_u32_le(0)
+    b.push_u32_le(16)
+    assert (deadvein.grab.whole(b) ?? 99) == 16
+    b.push_u32_le(6)
+    assert (deadvein.grab.whole(b) ?? 99) == 16
+    b.push_u32_le(5)
+    b.push_u32_le(0)
+    assert deadvein.grab.whole(b).is_none()
 }

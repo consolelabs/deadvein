@@ -3,6 +3,7 @@ Package {
     version: "0.1.0"
     entry: "deadvein.main"
     ffi: Ffi {
-        symbols: ["read", "write", "poll", "ioctl", "tcgetattr", "tcsetattr", "cfmakeraw", "usleep", "signal", "getuid", "isatty", "proc_pidpath", "proc_pidinfo", "proc_pidfdinfo", "getnameinfo", "getpwuid", "strlen", "memcpy", "localtime_r", "_exit", "responsibility_get_pid_responsible_for_pid"]
+        symbols: ["read", "write", "poll", "ioctl", "tcgetattr", "tcsetattr", "cfmakeraw", "usleep", "signal", "getuid", "isatty", "proc_pidpath", "proc_pidinfo", "proc_pidfdinfo", "csops", "CCHmac", "CCCrypt", "getpid", "socket", "bind", "getsockname", "setsockopt", "recvfrom", "sendto", "close", "curl_easy_init", "curl_easy_cleanup", "curl_easy_perform", "curl_easy_setopt", "curl_easy_getinfo", "curl_easy_send", "curl_easy_recv", "curl_slist_append", "fmemopen", "rewind", "ftell", "fread", "fclose", "getnameinfo", "getpwuid", "strlen", "memcpy", "localtime_r", "_exit", "responsibility_get_pid_responsible_for_pid", "objc_msgSend", "sel_registerName", "objc_getClass", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "MTLCreateSystemDefaultDevice"]
+        macos: Link { frameworks: ["Metal", "Foundation"], libs: ["curl"] }
     }
 }

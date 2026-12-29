@@ -1,0 +1,91 @@
+namespace deadvein.network
+
+pub struct Place { id: str, profile: str, label: str }
+
+pub struct Here { id: str, on: str }
+
+pub struct Tools { route: str, arp: str }
+
+pub fn tools(home: str, real: bool) -> Tools { if real { Tools { route: "/sbin/route", arp: "/usr/sbin/arp" } } else { Tools { route: "$home/bin/route", arp: "$home/bin/arp" } } }
+
+pub fn file(home: str) -> str { "${deadvein.disk.settings(home)}/networks" }
+
+pub fn parse(text: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for raw in text.lines() {
+        if raw.starts_with("#") { continue }
+        let w = deadvein.rules.words(raw)
+        if w.len() < 2 || whole(w[0]).is_empty() { continue }
+        out.push(Place { id: whole(w[0]), profile: if w[1] == "none" { "" } else { w[1].clone() }, label: if w.len() > 2 { w[2].clone() } else { "" } })
+    }
+    out
+}
+
+pub fn text(all: Vec<Place>) -> str {
+    let out = ""
+    for p in all { out.push("${p.id} ${if p.profile.is_empty() { "none" } else { p.profile.clone() }}${if p.label.is_empty() { "" } else { " \"${p.label.replace("\"", "")}\"" }}\n") }
+    out
+}
+
+pub fn whole(raw: str) -> str {
+    let part = deadvein.rules.lower(raw).split(":")
+    if part.len() != 6 { return "" }
+    let out: Vec<str> = []
+    for p in part {
+        if p.is_empty() || p.len() > 2 { return "" }
+        for c in std.bytes.of_str(p) { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return "" } }
+        out.push(if p.len() == 1 { "0$p" } else { p.clone() })
+    }
+    let id = std.text.join(out, ":")
+    if id == "ff:ff:ff:ff:ff:ff" || id == "00:00:00:00:00:00" { "" } else { id }
+}
+
+pub fn field(text: str, name: str) -> str {
+    for l in text.lines() {
+        let w = deadvein.rules.words(l)
+        if w.len() == 2 && w[0] == "$name:" { return w[1].clone() }
+    }
+    ""
+}
+
+pub fn router(text: str) -> str {
+    for l in text.lines() {
+        let w = deadvein.rules.words(l)
+        for i in 1..std.num.max(w.len(), 1) { if w[i - 1] == "at" { return whole(w[i]) } }
+    }
+    ""
+}
+
+fn beyond(t: Tools, words: Vec<str>) -> Here needs { std.sys.Process } {
+    let got = deadvein.tool.run(words, 5).out
+    let on = field(got, "interface")
+    let to = field(got, "gateway")
+    if deadvein.ip.parse(to).is_none() { return Here { id: "", on } }
+    Here { id: router(deadvein.tool.run([t.arp.clone(), "-n", to], 5).out), on }
+}
+
+pub fn look(t: Tools) -> Here needs { std.sys.Process } {
+    let h = beyond(t, [t.route.clone(), "-n", "get", "default"])
+    if !h.id.is_empty() || h.on.is_empty() || h.on.starts_with("en") { return h }
+    Here { id: beyond(t, [t.route.clone(), "-n", "get", "-ifscope", "en0", "default"]).id, on: h.on }
+}
+
+pub fn find(all: Vec<Place>, id: str) -> Option<Place> {
+    for p in all { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn put(all: Vec<Place>, one: Place) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let done = false
+    for p in all {
+        if p.id != one.id {
+            out.push(p.clone())
+            continue
+        }
+        done = true
+        out.push(Place { id: p.id.clone(), profile: one.profile.clone(), label: if one.label.is_empty() { p.label.clone() } else { one.label.clone() } })
+    }
+    if !done { out.push(one.clone()) }
+    out
+}

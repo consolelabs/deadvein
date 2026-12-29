@@ -8,7 +8,7 @@ pub enum Sort { Busy, Sent, Received, Name }
 
 pub const NONE: u64 = 999999999
 
-pub struct Row { key: str, depth: u64, name: str, tail: str, out: u64, coming: u64, sum_out: u64, sum_in: u64, busy: u64, place: u64, places: Vec<u64>, kids: u64, denied: u64, leaks: u64, open: u64, app: u64, server: u64, members: Vec<(u64, u64)>, shown: bool, near: bool }
+pub struct Row { key: str, depth: u64, name: str, tail: str, out: u64, coming: u64, sum_out: u64, sum_in: u64, busy: u64, place: u64, places: Vec<u64>, kids: u64, denied: u64, kept: u64, leaks: u64, open: u64, app: u64, server: u64, members: Vec<(u64, u64)>, shown: bool, near: bool }
 
 pub struct Order { ranks: Map<str, u64>, next: u64 }
 
@@ -55,7 +55,7 @@ fn recent(ring: Vec<u64>) -> u64 {
     n
 }
 
-fn blank(key: str, name: str, depth: u64) -> Row { Row { key: key.clone(), depth, name: name.clone(), tail: "", out: 0, coming: 0, sum_out: 0, sum_in: 0, busy: 0, place: 0, places: [], kids: 0, denied: 0, leaks: 0, open: 0, app: NONE, server: NONE, members: [], shown: false, near: false } }
+fn blank(key: str, name: str, depth: u64) -> Row { Row { key: key.clone(), depth, name: name.clone(), tail: "", out: 0, coming: 0, sum_out: 0, sum_in: 0, busy: 0, place: 0, places: [], kids: 0, denied: 0, kept: 0, leaks: 0, open: 0, app: NONE, server: NONE, members: [], shown: false, near: false } }
 
 fn value(r: Row, how: Sort) -> u64 {
     match how {
@@ -111,6 +111,7 @@ pub fn build(b: deadvein.book.Book, atlas: deadvein.atlas.Atlas, group: Group, h
             one.place = s.place
             one.near = s.place == 0 && place == "local network"
             one.denied = if is_denied(s.doom.fate) { 1 } else { 0 }
+            one.kept = if s.doom.fate == deadvein.book.Fate.Kept { 1 } else { 0 }
             one.leaks = s.leaks
             one.open = s.open
             one.app = i
@@ -123,6 +124,7 @@ pub fn build(b: deadvein.book.Book, atlas: deadvein.atlas.Atlas, group: Group, h
             tops[k].busy += busy
             tops[k].kids += 1
             tops[k].denied += one.denied
+            tops[k].kept += one.kept
             tops[k].leaks += s.leaks
             tops[k].open += s.open
             tops[k].members.push((i, j))

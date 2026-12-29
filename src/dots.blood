@@ -3,6 +3,8 @@ namespace deadvein.dots
 pub const BONE: u8 = 0
 pub const RED: u8 = 1
 pub const DRIED: u8 = 2
+pub const FLESH: u8 = 3
+pub const QUIET: u8 = 4
 
 pub struct Dots { w: u64, h: u64, tone: Vec<f64>, kind: Vec<u8>, grain: Vec<f64> }
 
@@ -42,6 +44,13 @@ pub fn Dots.put(mut d: Dots, x: i64, y: i64, tone: f64, kind: u8) {
     d.kind[k] = kind
 }
 
+pub fn Dots.fill(mut d: Dots, bytes: [u8]) {
+    for k in 0..d.tone.len() {
+        d.tone[k] = bytes[k * 2].to_f64() / 255.0
+        d.kind[k] = bytes[k * 2 + 1]
+    }
+}
+
 pub fn Dots.clear_round(mut d: Dots, x: i64, y: i64, r: i64) { for j in 0 - r..r + 1 { for i in 0 - r..r + 1 { if i * i + j * j <= r * r + 1 { d.put(x + i, y + j, 0.0, BONE) } } } }
 
 pub fn Dots.disc(mut d: Dots, x: i64, y: i64, r: i64, kind: u8) { for j in 0 - r..r + 1 { for i in 0 - r..r + 1 { if i * i + j * j <= r * r + 1 { d.put(x + i, y + j, 1.0, kind) } } } }
@@ -55,18 +64,28 @@ pub fn Dots.show(d: Dots, mut g: deadvein.grid.Grid, x: u64, y: u64, light: f64)
             let bones: u64 = 0
             let reds: u64 = 0
             let dried: u64 = 0
+            let flesh: f64 = 0.0
+            let fleshes: u64 = 0
+            let quiet: u64 = 0
             for k in 0u64..8u64 {
                 let at = (row * 4 + (k >> 1)) * d.w + col * 2 + (k & 1)
                 let tone = d.tone[at] * light
-                if tone <= d.grain[at] { continue }
+                let meat = d.kind[at] == FLESH
+                if (if meat { tone.sqrt() } else { tone }) <= d.grain[at] { continue }
                 glyph |= bits[k]
-                if d.kind[at] == RED { reds += 1 } else if d.kind[at] == DRIED { dried += 1 } else {
+                if meat {
+                    fleshes += 1
+                    flesh += tone
+                } else if d.kind[at] == QUIET { quiet += 1 } else if d.kind[at] == RED { reds += 1 } else if d.kind[at] == DRIED { dried += 1 } else {
                     bones += 1
                     bone += tone
                 }
             }
             if glyph == 0 { continue }
-            let ink: deadvein.grid.Ink = if reds > 0 && reds * 2 >= bones && reds >= dried { .Red } else if dried * 2 > bones { .Dried } else {
+            let ink: deadvein.grid.Ink = if quiet > fleshes + reds + dried + bones { .Faint } else if fleshes > 0 && fleshes >= reds && fleshes >= dried && fleshes >= bones {
+                let mean = flesh / fleshes.to_f64()
+                if mean > 0.86 { .Flush } else if mean > 0.52 { .Red } else if mean > 0.30 { .Deep } else { .Dried }
+            } else if reds > 0 && reds * 2 >= bones && reds >= dried { .Red } else if dried * 2 > bones { .Dried } else {
                 let mean = bone / std.num.max(bones, 1).to_f64()
                 if mean > 0.62 { .Bone } else if mean > 0.34 { .Ash } else { .Smoke }
             }

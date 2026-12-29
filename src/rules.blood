@@ -1,20 +1,19 @@
 namespace deadvein.rules
 
 @derive(Copy, Eq)
-pub enum Verb { Allow, Ask, Deny }
+pub enum Verb { Allow, Deny }
 
 pub enum Place { Any, Local, Host { name: str }, Site { name: str }, Net { net: deadvein.ip.Net } }
 
-pub struct Rule { verb: Verb, app: str, to: Place, low: u64 = 0, high: u64 = 65535, proto: u64 = 0, way: u64 = 0, until: i64 = 0, on: bool = true, profile: str = "", brief: bool = false, note: str = "", id: u64 = 0, uses: u64 = 0, last: i64 = 0 }
+pub struct Rule { verb: Verb, app: str, to: Place, low: u64 = 0, high: u64 = 65535, proto: u64 = 0, way: u64 = 0, until: i64 = 0, on: bool = true, profile: str = "", brief: bool = false, note: str = "", id: u64 = 0, uses: u64 = 0, last: i64 = 0, from: str = "" }
 
 pub enum Read { Good { rule: Rule }, Bad { why: str } }
 
-pub struct Case { app: str, path: str, name: str, addr: Option<deadvein.ip.Addr>, port: u64, tcp: bool, coming: bool }
+pub struct Case { app: str, path: str, name: str, addr: Option<deadvein.ip.Addr>, port: u64, tcp: bool, coming: bool, seal: str = "?" }
 
 pub fn verb_word(v: Verb) -> str {
     match v {
         .Allow => "allow",
-        .Ask => "ask",
         .Deny => "deny",
     }
 }
@@ -90,7 +89,7 @@ pub fn seconds(s: str) -> i64 {
 
 pub fn read(w: Vec<str>, now: i64) -> Read {
     if w.len() < 2 { return .Bad { why: "a rule needs an app, like: deny Slack sentry.io" } }
-    let verb: Verb = if w[0] == "deny" { .Deny } else if w[0] == "allow" { .Allow } else if w[0] == "ask" { .Ask } else { return .Bad { why: "a rule starts with deny, allow or ask, not ${w[0]}" } }
+    let verb: Verb = if w[0] == "deny" { .Deny } else if w[0] == "allow" { .Allow } else { return .Bad { why: "a rule starts with deny or allow, not ${w[0]}" } }
     let r = Rule { verb, app: if w[1] == "any" || w[1].is_empty() { "*" } else { w[1].clone() }, to: .Any }
     let from: u64 = 2
     if w.len() > 2 && !is_option(w[2]) {
@@ -155,7 +154,7 @@ pub fn Rule.line(r: Rule) -> str {
 
 pub fn place_words(p: Place) -> str {
     match p {
-        .Any => "anywhere",
+        .Any => "all servers",
         .Local => "the local network",
         .Host { name } => name.clone(),
         .Site { name } => "$name and below",
@@ -163,11 +162,56 @@ pub fn place_words(p: Place) -> str {
     }
 }
 
+pub fn Rule.words(r: Rule) -> str {
+    let out = "${verb_word(r.verb)} ${if r.app == "*" { "any app" } else { deadvein.disk.last_part(r.app) }} to ${place_words(r.to)}"
+    if r.low > 0 { out.push(" port ${r.port_text()}") }
+    if r.proto > 0 { out.push(if r.proto == 6 { " tcp" } else { " udp" }) }
+    if r.way > 0 { out.push(if r.way == 1 { ", going out" } else { ", coming in" }) }
+    out
+}
+
+fn missing(from: Vec<Rule>, in_all: Vec<Rule>) -> str {
+    for r in from {
+        let there = false
+        for x in in_all { if x.line() == r.line() && x.profile == r.profile && x.on == r.on { there = true } }
+        if !there { return r.words() }
+    }
+    ""
+}
+
+pub fn changes(old: Vec<Rule>, new: Vec<Rule>) -> str {
+    let gone = missing(old, new)
+    let back = missing(new, old)
+    if back.is_empty() && gone.is_empty() { return "nothing changed" }
+    if gone.is_empty() { return "brought back $back" }
+    if back.is_empty() { "took back $gone" } else { "back to $back" }
+}
+
 pub fn Rule.lasting(r: Rule) -> bool { !r.brief }
 
 pub fn Rule.live(r: Rule, profile: str, now: i64) -> bool { r.on && (r.until == 0 || r.until > now) && (r.profile.is_empty() || r.profile == profile) }
 
+fn maker(seal: str) -> str { if seal.starts_with("path:") { seal.clone() } else { seal[0..seal.find("/") ?? seal.len()].clone() } }
+
+pub fn sealed_by(from: str, seal: str) -> bool {
+    for s in from.split("|") { if s == seal { return true } }
+    false
+}
+
+pub fn made_by(from: str, seal: str) -> bool {
+    for s in from.split("|") { if maker(s) == maker(seal) { return true } }
+    false
+}
+
 pub fn app_fits(r: Rule, c: Case) -> bool {
+    if r.app == "*" { return true }
+    let named = app_named(r, c)
+    if r.from.is_empty() || c.seal == "?" { return named }
+    if r.verb == Verb.Deny { return named || sealed_by(r.from, c.seal) }
+    if named { made_by(r.from, c.seal) } else { !c.seal.starts_with("path:") && sealed_by(r.from, c.seal) }
+}
+
+pub fn app_named(r: Rule, c: Case) -> bool {
     if r.app == "*" { return true }
     if r.app.contains("/") { return c.path == r.app || (c.path.len() > r.app.len() && c.path.starts_with(r.app) && c.path.byte(r.app.len()) == '/') }
     lower(r.app) == lower(c.app)
@@ -189,11 +233,13 @@ fn place_fits(p: Place, c: Case) -> bool {
     }
 }
 
-pub fn Rule.fits(r: Rule, c: Case) -> bool {
+pub fn Rule.fits(r: Rule, c: Case) -> bool { app_fits(r, c) && r.spot_fits(c) }
+
+pub fn Rule.spot_fits(r: Rule, c: Case) -> bool {
     if r.proto != 0 && (r.proto == 6) != c.tcp { return false }
     if r.way != 0 && (r.way == 2) != c.coming { return false }
     if r.low > 0 && (c.port < r.low || c.port > r.high) { return false }
-    app_fits(r, c) && place_fits(r.to, c)
+    place_fits(r.to, c)
 }
 
 pub fn Rule.weight(r: Rule) -> u64 {
@@ -205,11 +251,11 @@ pub fn Rule.weight(r: Rule) -> u64 {
         .Net { net } => (4u64, net.bits),
     }
     let ports = 65535 - (r.high - r.low)
-    let verb: u64 = if r.verb == Verb.Deny { 2 } else if r.verb == Verb.Allow { 1 } else { 0 }
-    let w = kind << 8 | narrow
+    let verb: u64 = if r.verb == Verb.Deny { 2 } else { 1 }
+    let w = (if r.app != "*" { 1u64 } else { 0 }) << 3 | kind
+    w = w << 8 | narrow
     w = w << 16 | (if r.low == 0 { 0 } else { ports })
     w = w << 1 | (if r.proto != 0 { 1u64 } else { 0 })
-    w = w << 1 | (if r.app != "*" { 1u64 } else { 0 })
     w = w << 1 | (if r.way != 0 { 1u64 } else { 0 })
     w << 2 | verb
 }
@@ -223,6 +269,21 @@ pub fn judge(all: Vec<Rule>, c: Case, profile: str, now: i64) -> Option<u64> {
         if best.is_none() || w > top {
             best = .Some(i)
             top = w
+        }
+    }
+    best
+}
+
+pub fn fooled(all: Vec<Rule>, c: Case, top: u64, profile: str, now: i64) -> Option<u64> {
+    if c.seal == "?" { return .None }
+    let best: Option<u64> = .None
+    let most = top
+    for i in 0..all.len() {
+        let r = all[i]
+        if r.verb != Verb.Allow || r.app == "*" || r.from.is_empty() || !r.live(profile, now) || !app_named(r, c) || app_fits(r, c) || !r.spot_fits(c) { continue }
+        if r.weight() > most {
+            best = .Some(i)
+            most = r.weight()
         }
     }
     best
@@ -292,6 +353,67 @@ pub fn Shelf.add(mut s: Shelf, r: Rule) -> u64 {
     s.next += 1
     s.rules.push(own.clone())
     own.id
+}
+
+fn below(name: str, site: str) -> bool { name == site || name.ends_with(".$site") }
+
+pub fn covers(a: Place, b: Place) -> bool {
+    match a {
+        .Any => true,
+        .Local => b is .Local,
+        .Host { name } => match b {
+            .Host { name: n } => n == name,
+            _ => false,
+        },
+        .Site { name } => match b {
+            .Host { name: n } => below(n, name),
+            .Site { name: n } => below(n, name),
+            _ => false,
+        },
+        .Net { net } => match b {
+            .Net { net: n } => n.bits >= net.bits && net.has(n.base),
+            _ => false,
+        },
+    }
+}
+
+pub fn title(app: str) -> str {
+    let name = lower(deadvein.disk.last_part(app))
+    if name.ends_with(".app") { name[0..name.len() - 4].clone() } else { name }
+}
+
+pub struct Swept { off: u64, added: Vec<str> }
+
+pub fn Swept.words(s: Swept) -> str {
+    let out: Vec<str> = []
+    if s.off > 0 { out.push("${deadvein.rows.count(s.off, "older rule is", "older rules are")} off now") }
+    if s.added.len() > 0 { out.push("also set for ${s.added[0]}${if s.added.len() > 1 { " and ${deadvein.rows.count(s.added.len() - 1, "other app", "other apps")}" } else { "" }}") }
+    std.text.join(out, ". ")
+}
+
+pub fn Rule.sweeps(r: Rule) -> bool { r.low == 0 && r.proto == 0 && r.way == 0 && !(r.app == "*" && r.to is .Any) }
+
+pub fn Shelf.overrule(mut s: Shelf, r: Rule, profile: str, now: i64) -> Swept {
+    let out = Swept { off: 0, added: [] }
+    if !r.sweeps() { return out }
+    let wide = r.app == "*"
+    for i in 0..s.rules.len() {
+        let x = s.rules[i].clone()
+        if x.verb == r.verb || !x.live(profile, now) { continue }
+        if !wide && lower(x.app) != lower(r.app) && title(x.app) != lower(r.app) { continue }
+        if covers(r.to, x.to) {
+            s.rules[i].on = false
+            out.off += 1
+        } else if wide && x.app != "*" && covers(x.to, r.to) {
+            let own = r.clone()
+            own.app = x.app.clone()
+            own.note = ""
+            let _ = s.add(own)
+            let name = deadvein.disk.last_part(x.app)
+            if !out.added.contains(name) { out.added.push(name) }
+        }
+    }
+    out
 }
 
 pub fn Shelf.at(s: Shelf, id: u64) -> Option<u64> {

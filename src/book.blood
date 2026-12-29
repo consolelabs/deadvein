@@ -11,7 +11,7 @@ pub struct Doom { fate: Fate, id: u64 }
 
 pub struct Server { key: str, name: str, how: deadvein.names.How, addr: deadvein.ip.Addr, port: u64, tcp: bool, place: u64, open: u64, out: u64, coming: u64, out_rate: u64, in_rate: u64, rtt: f64, tick: u64, past_out: Vec<u64>, past_in: Vec<u64>, doom: Doom, leaks: u64, inward: bool, told_out: u64, told_in: u64, since: i64 }
 
-pub struct App { key: str, name: str, path: str, via: str, pids: Vec<u32>, servers: Vec<Server>, at: Map<str, u64>, out: u64, coming: u64, out_rate: u64, in_rate: u64, past_out: Vec<u64>, past_in: Vec<u64>, tick: u64 }
+pub struct App { key: str, name: str, path: str, via: str, seal: str, met: bool, pids: Vec<u32>, servers: Vec<Server>, at: Map<str, u64>, out: u64, coming: u64, out_rate: u64, in_rate: u64, past_out: Vec<u64>, past_in: Vec<u64>, tick: u64 }
 
 pub struct Conn { app: u64, server: u64, pid: u32, flow: deadvein.feed.Flow, out: u64, coming: u64, own_out: u64, own_in: u64, tick: u64, inward: bool, rev: u64, doom: Doom, doomed: u64 }
 
@@ -29,9 +29,10 @@ fn Book.app(mut b: Book, w: deadvein.known.Who, pid: u32) -> u64 {
     let i = b.apps.len()
     if b.at.lookup(w.key) is .Some(x) { i = x } else {
         b.at.insert(w.key.clone(), i)
-        b.apps.push(App { key: w.key.clone(), name: w.name.clone(), path: w.path.clone(), via: w.via.clone(), pids: [], servers: [], at: Map.new(), out: 0, coming: 0, out_rate: 0, in_rate: 0, past_out: zeros(PAST), past_in: zeros(PAST), tick: 0 })
+        b.apps.push(App { key: w.key.clone(), name: w.name.clone(), path: w.path.clone(), via: w.via.clone(), seal: w.seal.clone(), met: false, pids: [], servers: [], at: Map.new(), out: 0, coming: 0, out_rate: 0, in_rate: 0, past_out: zeros(PAST), past_in: zeros(PAST), tick: 0 })
     }
     if !b.apps[i].pids.contains(pid) { b.apps[i].pids.push(pid) }
+    if b.apps[i].seal == "?" && w.seal != "?" { b.apps[i].seal = w.seal.clone() }
     if b.apps[i].via.is_empty() && !w.via.is_empty() { b.apps[i].via = w.via.clone() }
     i
 }
@@ -162,15 +163,33 @@ pub fn Book.take(mut b: Book, sample: Vec<deadvein.feed.Open>, who: Map<u32, dea
     fresh
 }
 
-pub fn case_of(a: App, s: Server) -> deadvein.rules.Case { deadvein.rules.Case { app: a.name.clone(), path: a.path.clone(), name: s.name.clone(), addr: if s.addr == deadvein.ip.four(0) { .None } else { .Some(s.addr) }, port: s.port, tcp: s.tcp, coming: s.inward } }
+pub fn case_of(a: App, s: Server) -> deadvein.rules.Case { deadvein.rules.Case { app: a.name.clone(), path: a.path.clone(), name: s.name.clone(), addr: if s.addr == deadvein.ip.four(0) { .None } else { .Some(s.addr) }, port: s.port, tcp: s.tcp, coming: s.inward, seal: a.seal.clone() } }
+
+const RESOLVER: str = "/usr/sbin/mDNSResponder"
 
 pub fn decide(rules: Vec<deadvein.rules.Rule>, blocks: Vec<deadvein.lists.Block>, c: deadvein.rules.Case, profile: str, now: i64) -> Doom {
-    if deadvein.rules.judge(rules, c, profile, now) is .Some(k) {
+    if c.seal == "own" { return Doom { fate: .Free, id: 0 } }
+    let found = deadvein.rules.judge(rules, c, profile, now)
+    if deadvein.rules.fooled(rules, c, if found is .Some(k) { rules[k].weight() } else { 0 }, profile, now) is .Some(k) { return Doom { fate: .Ask, id: rules[k].id } }
+    if found is .Some(k) {
         let r = rules[k]
-        return Doom { fate: if r.verb == deadvein.rules.Verb.Deny { .Cut } else if r.verb == deadvein.rules.Verb.Allow { .Kept } else { .Ask }, id: r.id }
+        if r.verb != deadvein.rules.Verb.Allow && r.app == "*" && c.port == 53 && c.path == RESOLVER { return Doom { fate: .Free, id: 0 } }
+        return Doom { fate: if r.verb == deadvein.rules.Verb.Deny { .Cut } else { .Kept }, id: r.id }
     }
     if deadvein.lists.hit(blocks, c.name, c.addr) is .Some(k) { return Doom { fate: .Listed, id: k } }
     Doom { fate: .Free, id: 0 }
+}
+
+pub fn Book.start_cutting(mut b: Book) {
+    for k in b.conns.keys() {
+        if b.conns.lookup(k) is .Some(found) {
+            let c = found
+            if c.doomed == 0 { continue }
+            c.doomed = b.tick
+            b.conns.insert(k.clone(), c)
+        }
+    }
+    for i in 0..b.apps.len() { for j in 0..b.apps[i].servers.len() { b.apps[i].servers[j].leaks = 0 } }
 }
 
 pub fn Book.judge(mut b: Book, rules: Vec<deadvein.rules.Rule>, blocks: Vec<deadvein.lists.Block>, profile: str, now: i64) {
@@ -182,7 +201,7 @@ pub fn Book.judge(mut b: Book, rules: Vec<deadvein.rules.Rule>, blocks: Vec<dead
         if c.rev == b.rev { continue }
         let a = b.apps[c.app]
         let s = a.servers[c.server]
-        let case = deadvein.rules.Case { app: a.name.clone(), path: a.path.clone(), name: s.name.clone(), addr: if c.flow.linked { .Some(c.flow.far) } else { .None }, port: c.flow.port, tcp: c.flow.tcp, coming: c.inward }
+        let case = deadvein.rules.Case { app: a.name.clone(), path: a.path.clone(), name: s.name.clone(), addr: if c.flow.linked { .Some(c.flow.far) } else { .None }, port: c.flow.port, tcp: c.flow.tcp, coming: c.inward, seal: a.seal.clone() }
         let d = decide(rules, blocks, case, profile, now)
         c.rev = b.rev
         c.doom = d

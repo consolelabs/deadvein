@@ -76,7 +76,7 @@ pub fn note(name: str) -> Option<Note> {
     .None
 }
 
-pub struct Who { key: str, name: str, path: str, via: str }
+pub struct Who { key: str, name: str, path: str, via: str, seal: str = "?" }
 
 pub fn app_in(path: str) -> (str, str) {
     let at = path.find(".app/") ?? path.len()
@@ -86,20 +86,57 @@ pub fn app_in(path: str) -> (str, str) {
     (file[0..file.len() - 4].clone(), bundle)
 }
 
+const RISKY: str = " curl nc ncat ssh scp sftp rsync telnet ftp whois python python3 perl ruby php osascript bash zsh sh ksh dash tcsh csh tclsh expect java "
+
+pub fn tame(seal: str, name: str) -> bool { seal == "own" || seal.starts_with("apple/") && !RISKY.contains(" ${deadvein.rules.lower(name)} ") }
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+pub fn plain_path(path: str) -> str {
+    let out: Vec<str> = []
+    for p in path.split("/") { out.push(if !p.is_empty() && digit(p.byte(0)) { "*" } else { p.clone() }) }
+    "path:${std.text.join(out, "/")}"
+}
+
+pub fn seal_of(pid: u32, path: str) -> str needs { deadvein.mac.Sys } {
+    let flags = match deadvein.mac.seal_flags(pid) {
+        .Some(f) => f,
+        .None => return "?",
+    }
+    let id = deadvein.mac.seal_text(pid, 11)
+    if flags & 1 != 0 && !id.is_empty() {
+        if flags & 0x4000000 != 0 { return "apple/$id" }
+        let team = deadvein.mac.seal_text(pid, 14)
+        if !team.is_empty() { return "$team/$id" }
+    }
+    plain_path(path)
+}
+
+fn maker(seal: str) -> str { seal[0..seal.find("/") ?? seal.len()].clone() }
+
+fn seal_in(pid: u32, bundle: str, path: str) -> str needs { deadvein.mac.Sys } {
+    let own = seal_of(pid, bundle)
+    if own == "?" || own.starts_with("path:") { return own }
+    let owner = deadvein.mac.Sys.owner_of(pid.to_i32())
+    if owner <= 1 || owner == pid.to_i32() || app_in(deadvein.mac.path_of(owner.to_u32())).1 != bundle { return own }
+    let main = seal_of(owner.to_u32(), bundle)
+    if maker(main) == maker(own) { main } else { own }
+}
+
 pub fn of(pid: u32, name: str) -> Who needs { deadvein.mac.Sys } {
     let path = deadvein.mac.path_of(pid)
     if path.is_empty() { return Who { key: name.clone(), name: name.clone(), path: "", via: "" } }
     let (app, bundle) = app_in(path)
     let file = deadvein.disk.last_part(path)
-    if !app.is_empty() { return Who { key: bundle.clone(), name: app.clone(), path: bundle, via: if file == app { "" } else { file } } }
+    if !app.is_empty() { return Who { key: bundle.clone(), name: app.clone(), path: bundle, via: if file == app { "" } else { file }, seal: seal_in(pid, bundle, path) } }
     if path.contains(".xpc/") || path.contains("/WebKit.framework/") {
         let owner = deadvein.mac.Sys.owner_of(pid.to_i32())
         if owner > 1 && owner != pid.to_i32() {
             let (boss, home) = app_in(deadvein.mac.path_of(owner.to_u32()))
-            if !boss.is_empty() { return Who { key: home.clone(), name: boss, path: home, via: file } }
+            if !boss.is_empty() { return Who { key: home.clone(), name: boss, path: home, via: file, seal: seal_of(owner.to_u32(), home) } }
         }
     }
-    Who { key: path.clone(), name: file, path, via: "" }
+    Who { key: path.clone(), name: file, path, via: "", seal: seal_of(pid, path) }
 }
 
 pub fn signer(path: str) -> str needs { std.sys.Process } {

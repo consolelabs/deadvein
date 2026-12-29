@@ -1,0 +1,86 @@
+namespace deadvein.mark
+
+const HEART: str = "..ooooo....xxxxx..|.ooooooo..xxxxxxx.|oooooo..xxxxxxxxxx|oooooooo..xxxxxxxx|.ooooooooo..xxxxx.|...ooooo..xxxxx...|.....ooo..xxx.....|.......o..x......."
+const D: str = "#######.|########|###..###|###..###|###..###|###..###|########|#######."
+const E: str = "#######|#######|###....|######.|######.|###....|#######|#######"
+const A: str = "..####..|.######.|.##..##.|###..###|###..###|########|###..###|###..###"
+const V: str = "###..###|###..###|###..###|###..###|.##..##.|.######.|..####..|...##..."
+const I: str = "###|###|###|###|###|###|###|###"
+const N: str = "###...###|####..###|#####.###|#########|#########|###.#####|###..####|###...###"
+
+pub const WIDTH: u64 = 44
+pub const HEIGHT: u64 = 4
+pub const SPLIT: u64 = 29
+
+struct Bits { rows: Vec<Vec<u8>> }
+
+fn Bits.add(mut b: Bits, shape: str, kind: u8, gap: u64) {
+    let y: u64 = 0
+    for i in 0..shape.len() {
+        let c = shape.byte(i)
+        if c == '|' {
+            y += 1
+            continue
+        }
+        b.rows[y].push(if c == '.' { 0u8 } else if c == 'o' { 1u8 } else if c == 'x' { 2u8 } else { kind })
+    }
+    for r in 0..b.rows.len() { for _ in 0..gap { b.rows[r].push(0u8) } }
+}
+
+fn bits() -> Vec<Vec<u8>> {
+    let b = Bits { rows: [[], [], [], [], [], [], [], []] }
+    b.add(HEART, 1, 4)
+    for l in [D, E, A] { b.add(l, 2, 1) }
+    b.add(D, 2, 2)
+    for l in [V, E, I, N] { b.add(l, 1, 1) }
+    b.rows
+}
+
+pub fn draw(mut g: deadvein.grid.Grid, x: u64, y: u64) {
+    let marks: [u32; 16] = [32, 9624, 9629, 9600, 9622, 9612, 9630, 9627, 9623, 9626, 9616, 9628, 9604, 9625, 9631, 9608]
+    let all = bits()
+    let wide = all[0].len()
+    for row in 0..HEIGHT {
+        for col in 0..(wide + 1) / 2 {
+            let k: u64 = 0
+            let live: u64 = 0
+            let dead: u64 = 0
+            for i in 0u64..4u64 {
+                let px = col * 2 + (i & 1)
+                if px >= wide { continue }
+                let v = all[row * 2 + (i >> 1)][px]
+                if v == 0 { continue }
+                k += 1 << i
+                if v == 1 { live += 1 } else { dead += 1 }
+            }
+            if k > 0 { g.set(x + col, y + row, deadvein.grid.Cell { glyph: marks[k], ink: if live >= dead { .Red } else { .Dried }, back: .None, bold: false }) }
+        }
+    }
+}
+
+fn wave(p: f64) -> i64 {
+    let u = p - p.floor()
+    if u < 0.10 { 2 } else if u < 0.14 { 3 } else if u < 0.19 { 0 } else if u < 0.24 { 3 } else if u < 0.36 { 2 } else if u < 0.44 { 1 } else { 2 }
+}
+
+pub fn pulse(mut g: deadvein.grid.Grid, x: u64, y: u64, beat: f64) {
+    let bits: [[u32; 2]; 4] = [[1, 8], [2, 16], [4, 32], [64, 128]]
+    let was: i64 = 2
+    for col in 0..WIDTH {
+        let glyph: u32 = 0
+        for k in 0u64..2u64 {
+            let px = col * 2 + k
+            let now: i64 = if col < SPLIT { 2 } else { wave(beat - (px - SPLIT * 2).to_f64() / 30.0) }
+            for r in std.num.min(was, now)..std.num.max(was, now) + 1 { if r == now || r != was { glyph |= bits[r.to_u64()][k] } }
+            was = now
+        }
+        g.set(x + col, y, deadvein.grid.Cell { glyph: 10240 + glyph, ink: if col < SPLIT { .Dried } else { .Red }, back: .None, bold: false })
+    }
+}
+
+pub fn small(mut g: deadvein.grid.Grid, x: u64, y: u64, beat: f64) {
+    let u = beat - beat.floor()
+    let big = u < 0.16
+    let glyphs: [u32; 3] = if big { [10298, 10486, 10263] } else { [10288, 10468, 10246] }
+    for k in 0u64..3u64 { g.set(x + k, y, deadvein.grid.Cell { glyph: glyphs[k], ink: if big { .Flush } else { .Red }, back: .None, bold: false }) }
+}

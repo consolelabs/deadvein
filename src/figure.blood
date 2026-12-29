@@ -1,0 +1,212 @@
+namespace deadvein.figure
+
+@derive(Copy)
+pub struct Blood { out: f64, back: f64, went: f64, came: f64 }
+
+pub struct Body { over: f64, under: f64, beat: f64, blood: Map<str, Blood>, valve: f64, hold: f64, spin: f64, reel: f64, events: u64 }
+
+pub fn Body.new() -> Body { Body { over: 0.0, under: 0.0, beat: 0.6, blood: Map.new(), valve: 1.0, hold: 0.0, spin: 0.4, reel: 0.0, events: 0 } }
+
+fn part(v: f64) -> f64 { v - v.floor() }
+
+fn toward(now: f64, to: f64, dt: f64, speed: f64) -> f64 { to + (now - to) * (0.0 - dt * speed).exp() }
+
+pub fn force(rate: u64) -> f64 { if rate == 0 { 0.0 } else { std.num.clamp((rate.to_f64() + 1.0).ln() / 14.0, 0.15, 1.0) } }
+
+pub fn Body.live(mut b: Body, total: u64, dt: f64) {
+    b.beat = part(b.beat + dt * (0.9 + 0.9 * force(total)))
+    b.spin = part((b.spin + dt * 0.25) / 6.283185307179586) * 6.283185307179586
+}
+
+pub fn Body.flow(mut b: Body, key: str, out: f64, back: f64, dt: f64, still: bool) -> Blood {
+    let was = b.blood.lookup(key) ?? Blood { out, back, went: 0.35, came: 0.35 }
+    if still { return Blood { out, back, went: 0.35, came: 0.35 } }
+    let now = Blood { out: toward(was.out, out, dt, 2.5), back: toward(was.back, back, dt, 2.5), went: was.went, came: was.came }
+    if out == 0.0 && now.out < 0.04 { now.out = 0.0 }
+    if back == 0.0 && now.back < 0.04 { now.back = 0.0 }
+    now.went = part(now.went + dt * (10.0 + 30.0 * now.out) / (30.0 - 20.0 * now.out))
+    now.came = part(now.came + dt * (10.0 + 30.0 * now.back) / (34.0 - 21.0 * now.back))
+    if b.blood.len() > 400 { b.blood = Map.new() }
+    b.blood.insert(key.clone(), now)
+    now
+}
+
+fn light(u: deadvein.look.Ui) -> f64 {
+    if u.still { return 1.0 }
+    std.num.min(u.seconds() * 1.6, 1.0)
+}
+
+fn newest(u: deadvein.look.Ui, e: deadvein.engine.Engine, r: deadvein.rows.Row) -> f64 {
+    let last: u64 = 0
+    for m in r.members { last = std.num.max(last, u.born.lookup(e.book.apps[m.0].servers[m.1].place) ?? 0) }
+    let age = deadvein.motion.age(last)
+    if age < 0.0 || age > deadvein.motion.RIPPLE { -1.0 } else { age / deadvein.motion.RIPPLE }
+}
+
+fn all_denied(r: deadvein.rows.Row) -> bool { r.denied > 0 && r.denied >= std.num.max(r.kids, 1) }
+
+fn vein(mut u: deadvein.look.Ui, e: deadvein.engine.Engine, i: u64, from: f64, to: f64, reach: f64, chosen: bool, whole: bool, dt: f64) -> deadvein.stage.Vein {
+    let r = u.rows[i]
+    let b = u.body.flow(r.key, force(r.out), force(r.coming), dt, u.still)
+    let blocking = e.gate == deadvein.engine.Gate.Open
+    let cut = if !blocking || r.denied == 0 { 0.0 } else if r.leaks > 0 { 0.5 } else if r.depth == 1 && whole { 0.8 } else if all_denied(r) { 1.0 } else if r.shown { 0.0 } else { 0.5 }
+    let age = if cut > 0.0 { deadvein.motion.age(u.fell(e, r)) } else { 9.0 }
+    deadvein.stage.Vein { from, to, out: b.out, back: b.back, cut, chosen: if chosen { 1.0 } else { 0.0 }, age: if age < 0.0 { 9.0 } else { age }, joins: r.depth.to_f64(), went: b.went, came: b.came, born: newest(u, e, r), reach }
+}
+
+pub fn draw_heart(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.engine.Engine, x: u64, y: u64, cols: u64, rows: u64, list: u64, dt: f64) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    let w = (cols * 2).to_f64()
+    let h = (rows * 4).to_f64()
+    let size = std.num.min(h / 2.34, w * 0.31)
+    let hx = w - size * 0.86 - 1.0
+    let hy = size * 1.17
+    let shown = if u.door { 0u64 } else { std.num.min(deadvein.look.low(u.rows.len(), u.top), std.num.min(deadvein.look.low(y + rows, list), deadvein.stage.MOST - 2)) }
+    let above = deadvein.look.low(list, y)
+    let at = u.at()
+    let tops: u64 = 0
+    let first = u.top
+    while first > 0 && first < u.rows.len() && u.rows[first].depth > 0 { first -= 1 }
+    for i in first..u.top + shown { if u.rows[i].depth == 0 { tops += 1 } }
+    let all: Vec<deadvein.stage.Vein> = []
+    let k: u64 = 0
+    let head: f64 = -6.0
+    let whole = false
+    let reach = hx - size * 0.34
+    for i in first..u.top + shown {
+        if i > first && i < u.top { continue }
+        let from = if i < u.top { (above * 4).to_f64() - 6.0 } else { ((above + i - u.top) * 4).to_f64() + 1.5 }
+        if u.rows[i].depth == 0 {
+            head = from
+            whole = all_denied(u.rows[i])
+            let own = i == at
+            let j = i + 1
+            while j < u.rows.len() && u.rows[j].depth > 0 {
+                if j == at { own = true }
+                j += 1
+            }
+            let to = hy - size * 0.67 + size * 0.74 * (if tops > 1 { k.to_f64() / (tops - 1).to_f64() } else { 0.45 })
+            all.push(vein(mut u, e, i, from, to, reach, own, false, dt))
+            k += 1
+        } else { all.push(vein(mut u, e, i, from, head, std.num.clamp(reach * 0.24, 10.5, 18.0), i == at, whole, dt)) }
+    }
+    let l = deadvein.stage.Look { scene: .Heart, time: u.seconds(), beat: u.body.beat, light: light(u), x: hx, y: hy, size }
+    u.stage.paint(mut g, x, y, cols, rows, l, all)
+}
+
+pub fn draw_lone(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.engine.Engine, x: u64, y: u64, cols: u64, rows: u64, dt: f64) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    let w = (cols * 2).to_f64()
+    let h = (rows * 4).to_f64()
+    let size = std.num.min(h / 2.34, w * 0.36)
+    let hx = w - size * 0.86 - 1.0
+    let hy = h / 2.0
+    let all: Vec<deadvein.stage.Vein> = []
+    if u.row() is .Some(i) { all.push(vein(mut u, e, i, hy - size * 0.1, hy - size * 0.3, hx - size * 0.34, true, false, dt)) }
+    if all.len() > 0 { all[0].joins = 0.0 }
+    let l = deadvein.stage.Look { scene: .Heart, time: u.seconds(), beat: u.body.beat, light: light(u), x: hx, y: hy, size }
+    u.stage.paint(mut g, x, y, cols, rows, l, all)
+}
+
+pub fn draw_deed(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, x: u64, y: u64, cols: u64, rows: u64, cut: bool, done: u64) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    let w = (cols * 2).to_f64()
+    let h = (rows * 4).to_f64()
+    let size = std.num.min(h / 2.34, w * 0.36)
+    let hx = w - size * 0.86 - 1.0
+    let hy = h / 2.0
+    let t = u.seconds()
+    let one = deadvein.stage.Vein { from: hy - size * 0.2, to: hy - size * 0.3, out: if cut { 0.0 } else { 0.7 }, back: if cut { 0.0 } else { 0.6 }, cut: if cut { 1.0 } else { 0.0 }, chosen: 1.0, age: if cut { std.num.max(deadvein.motion.age(done), 0.0) } else { 9.0 }, went: part(t * 1.9), came: part(t * 1.3), reach: hx - size * 0.34 }
+    let l = deadvein.stage.Look { scene: .Heart, time: t, beat: u.body.beat, light: 1.0, x: hx, y: hy, size }
+    u.stage.paint(mut g, x, y, cols, rows, l, [one])
+}
+
+fn draw_valve(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.engine.Engine, x: u64, y: u64, cols: u64, rows: u64, dt: f64) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    let open: f64 = 1.0
+    let on = true
+    if u.view.len() > 0 {
+        let r = e.shelf.rules[u.view[u.pick]]
+        on = r.live(e.profile, e.now)
+        open = if r.verb == deadvein.rules.Verb.Deny { 0.0 } else { 1.0 }
+    }
+    u.body.valve = if u.still { open } else { toward(u.body.valve, open, dt, 7.0) }
+    let w = (cols * 2).to_f64()
+    let h = (rows * 4).to_f64()
+    let l = deadvein.stage.Look { scene: .Valve, time: u.seconds(), beat: u.body.beat, light: light(u), open: u.body.valve, on: if on { 1.0 } else { 0.0 }, x: w / 2.0, y: h / 2.0, size: std.num.min(w, h) / 2.0, turn: u.seconds() }
+    u.stage.paint(mut g, x, y, cols, rows, l, [])
+}
+
+fn draw_germ(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.engine.Engine, x: u64, y: u64, cols: u64, rows: u64, dt: f64) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    let held: f64 = 0.0
+    if u.view.len() > 0 {
+        let k = deadvein.look.lists(e)[u.view[u.pick]].block
+        if k != deadvein.rows.NONE { if e.blocks[k].on { held = 1.0 } }
+    }
+    u.body.hold = if u.still { held } else { toward(u.body.hold, held, dt, 5.0) }
+    let w = (cols * 2).to_f64()
+    let h = (rows * 4).to_f64()
+    let l = deadvein.stage.Look { scene: .Germ, time: u.seconds(), light: light(u), on: u.body.hold, x: w / 2.0, y: h / 2.0, size: std.num.min(w, h) / 2.0, turn: u.body.spin }
+    u.stage.paint(mut g, x, y, cols, rows, l, [])
+}
+
+fn draw_strip(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.engine.Engine, x: u64, y: u64, cols: u64, rows: u64, dt: f64) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    let n = u.view.len()
+    if u.body.events > 0 && n > u.body.events && n - u.body.events < 4 { u.body.reel += (n - u.body.events).to_f64() }
+    u.body.events = n
+    let to = deadvein.look.low(u.pick, 3).to_f64()
+    u.body.reel = if u.still { to } else { toward(u.body.reel, to, dt, 6.0) }
+    let from = deadvein.look.low(u.body.reel.floor().to_u64(), 1)
+    let all: Vec<deadvein.stage.Vein> = []
+    for i in from..std.num.min(from + 12, n) {
+        let v = e.log[u.view[i]]
+        let tall = if v.kind == deadvein.engine.Kind.Cut { 1.0 } else if v.kind == deadvein.engine.Kind.Leak { 0.8 } else if v.kind == deadvein.engine.Kind.New { 0.46 } else { 0.26 }
+        all.push(deadvein.stage.Vein { from: 0.0, to: tall, cut: if v.kind == deadvein.engine.Kind.Cut || v.kind == deadvein.engine.Kind.Leak { 1.0 } else { 0.0 }, chosen: if i == u.pick { 1.0 } else { 0.0 } })
+    }
+    let w = (cols * 2).to_f64()
+    let h = (rows * 4).to_f64()
+    let l = deadvein.stage.Look { scene: .Strip, time: u.seconds(), light: light(u), x: w / 2.0, y: h / 2.0, size: std.num.min(w / 2.3, h / 1.9), turn: from.to_f64() - u.body.reel }
+    u.stage.paint(mut g, x, y, cols, rows, l, all)
+}
+
+fn draw_glass(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.engine.Engine, x: u64, y: u64, cols: u64, rows: u64, dt: f64) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    let (sent, got) = deadvein.pages.sums(u, e, if u.view.len() > 0 { u.view[u.pick] } else { deadvein.rows.NONE })
+    let all = (sent + got).to_f64()
+    let over = if all == 0.0 { 0.0 } else { 0.06 + 0.94 * got.to_f64() / all }
+    let under = if all == 0.0 { 0.0 } else { 0.06 + 0.94 * sent.to_f64() / all }
+    u.body.over = if u.still { over } else { toward(u.body.over, over, dt, 4.0) }
+    u.body.under = if u.still { under } else { toward(u.body.under, under, dt, 4.0) }
+    let w = (cols * 2).to_f64()
+    let h = (rows * 4).to_f64()
+    let l = deadvein.stage.Look { scene: .Glass, time: u.seconds(), light: light(u), open: u.body.over, on: u.body.under, x: w / 2.0, y: h / 2.0, size: std.num.min(w * 0.72, h * 0.49) }
+    u.stage.paint(mut g, x, y, cols, rows, l, [])
+}
+
+pub fn draw(mut g: deadvein.grid.Grid, mut u: deadvein.look.Ui, e: deadvein.engine.Engine, x: u64, y: u64, cols: u64, rows: u64, dt: f64) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    match u.page {
+        .Traffic => draw_lone(mut g, mut u, e, x, y, cols, rows, dt),
+        .Rules => draw_valve(mut g, mut u, e, x, y, cols, rows, dt),
+        .Lists => draw_germ(mut g, mut u, e, x, y, cols, rows, dt),
+        .Log => draw_strip(mut g, mut u, e, x, y, cols, rows, dt),
+        .History => draw_glass(mut g, mut u, e, x, y, cols, rows, dt),
+        .Help => false,
+    }
+}
+
+pub fn about(p: deadvein.look.Page) -> (str, str) {
+    match p {
+        .Traffic => ("", ""),
+        .Rules => ("what you decided", "a rule for one app beats a rule for any app"),
+        .Lists => ("servers known to be harmful", "turn a list on to deny every server on it"),
+        .Log => ("what happened since deadvein opened", "new servers, denied ones and leaks"),
+        .History => ("what each app sent and received", "deadvein only counts while it runs, and keeps 12 months"),
+        .Help => ("every key deadvein knows", "a number first repeats it: 5j is five down"),
+    }
+}
+
+pub fn meaning(p: deadvein.look.Page) -> str {
+    match p {
+        .Traffic => "",
+        .Rules => "the valve is the rule you're on. deny shuts it, and allow opens it.",
+        .Lists => "the germ is the list you're on. antibodies hold it while the list is on.",
+        .Log => "each spike on the paper is one event. the red ones were denied or leaked, and the white one is the event you're on.",
+        .History => "the blood on top came in, and the blood below went out.",
+        .Help => "",
+    }
+}

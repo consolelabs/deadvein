@@ -1,0 +1,212 @@
+namespace deadvein.line
+
+pub struct Field { text: str, at: u64, part: Vec<u8> }
+
+pub fn Field.new(s: str) -> Field { Field { text: s.clone(), at: s.len(), part: [] } }
+
+pub fn Field.set(mut f: Field, s: str) {
+    f.text = s.clone()
+    f.at = s.len()
+    f.part.clear()
+}
+
+fn back(s: str, at: u64) -> u64 { if at == 0 { 0 } else { std.text.floor_char_boundary(s, at - 1) } }
+
+fn on(s: str, at: u64) -> u64 {
+    let n = std.num.min(at + 1, s.len())
+    while n < s.len() && std.text.floor_char_boundary(s, n) != n { n += 1 }
+    n
+}
+
+pub fn Field.put(mut f: Field, c: u8) {
+    if f.text.len() >= 200 { return }
+    f.part.push(c)
+    let s = std.text.from_utf8(f.part) ?? ""
+    if !s.is_empty() {
+        f.text = "${f.text[0..f.at]}$s${f.text[f.at..f.text.len()]}"
+        f.at += s.len()
+    }
+    if !s.is_empty() || f.part.len() > 3 { f.part.clear() }
+}
+
+pub fn Field.rub(mut f: Field) {
+    let to = back(f.text, f.at)
+    f.text = "${f.text[0..to]}${f.text[f.at..f.text.len()]}"
+    f.at = to
+}
+
+pub fn Field.rub_word(mut f: Field) {
+    while f.at > 0 && f.text.byte(f.at - 1) == ' ' { f.rub() }
+    while f.at > 0 && f.text.byte(f.at - 1) != ' ' { f.rub() }
+}
+
+pub fn Field.rub_all(mut f: Field) {
+    f.text = f.text[f.at..f.text.len()].clone()
+    f.at = 0
+}
+
+pub fn Field.left(mut f: Field) { f.at = back(f.text, f.at) }
+pub fn Field.right(mut f: Field) { f.at = on(f.text, f.at) }
+pub fn Field.home(mut f: Field) { f.at = 0 }
+pub fn Field.end(mut f: Field) { f.at = f.text.len() }
+
+pub enum Order { Nothing, Leave, Go { page: str }, Sort { by: str }, Group { by: str }, Rule { words: Vec<str> }, Pause { on: bool }, Row { n: u64 }, Profile { name: str }, Here { name: str, label: str }, Undo, Redo, Clear, Edit, Catch { app: str }, Sound { on: bool }, Dns { to: str }, Bad { why: str } }
+
+const COMMANDS: str = "deny|an app or a server
+allow|an app or a server
+pause|let everything through
+resume|deny again
+rules|
+lists|
+log|
+history|
+traffic|
+sort|busy, sent, received or name
+by|app, server or country
+profile|switch to one, or none
+here|the profile for this network
+capture|an app's traffic to a file
+sound|on or off
+dns|encrypt the names you look up
+edit|the rules file
+keys|
+quit|"
+
+const BARE: str = "pause resume rules lists log history traffic edit keys quit"
+
+const SORTS: [str; 4] = ["busy", "sent", "received", "name"]
+const GROUPS: [str; 3] = ["app", "server", "country"]
+
+pub fn read(typed: str) -> Order {
+    let w = deadvein.rules.words(typed)
+    if w.len() == 0 { return .Nothing }
+    let c = w[0].clone()
+    if c == "deny" || c == "allow" { return .Rule { words: w } }
+    let n = std.num.parse_u64(c) ?? 0
+    if n > 0 { return if w.len() == 1 { .Row { n } } else { .Bad { why: "didn't expect ${w[1]}" } } }
+    if c == "sort" || c == "by" {
+        let all: Vec<str> = []
+        if c == "sort" { for s in SORTS { all.push(s.clone()) } } else { for s in GROUPS { all.push(s.clone()) } }
+        if w.len() != 2 || !all.contains(w[1]) { return .Bad { why: "$c needs ${std.text.join(all, ", ")}" } }
+        return if c == "sort" { .Sort { by: w[1].clone() } } else { .Group { by: w[1].clone() } }
+    }
+    if c == "profile" { return .Profile { name: if w.len() > 1 { w[1].clone() } else { "none" } } }
+    if c == "here" {
+        if w.len() < 2 { return .Bad { why: "here needs a profile, or none" } }
+        return if w.len() > 3 { .Bad { why: "put the network's name in quotes" } } else { .Here { name: w[1].clone(), label: if w.len() > 2 { w[2].clone() } else { "" } } }
+    }
+    if c == "sound" { return if w.len() == 2 && (w[1] == "on" || w[1] == "off") { .Sound { on: w[1] == "on" } } else { .Bad { why: "sound needs on or off" } } }
+    if c == "dns" { return if w.len() == 2 { .Dns { to: w[1].clone() } } else { .Bad { why: "dns needs quad9, cloudflare, mullvad, an https:// address or off" } } }
+    if c == "capture" { return if w.len() > 2 { .Bad { why: "put the app's name in quotes" } } else { .Catch { app: if w.len() > 1 { w[1].clone() } else { "" } } } }
+    if w.len() > 1 { return .Bad { why: "$c takes no ${w[1]}" } }
+    if c == "q" || c == "quit" || c == "q!" || c == "qa" || c == "qa!" || c == "wq" || c == "x" || c == "exit" { return .Leave }
+    if c == "rules" || c == "lists" || c == "log" || c == "history" || c == "traffic" { return .Go { page: c } }
+    if c == "keys" || c == "help" || c == "h" { return .Go { page: "keys" } }
+    if c == "pause" || c == "resume" { return .Pause { on: c == "pause" } }
+    if c == "undo" || c == "u" { return .Undo }
+    if c == "redo" || c == "red" { return .Redo }
+    if c == "noh" || c == "nohlsearch" { return .Clear }
+    if c == "edit" || c == "e" { return .Edit }
+    if c == "w" { return .Nothing }
+    .Bad { why: "there is no $c" }
+}
+
+pub struct Offer { text: str, show: str, about: str }
+
+pub struct Known { apps: Vec<(str, Vec<str>)>, profiles: Vec<str> }
+
+struct Typed { done: Vec<str>, part: str }
+
+fn split(typed: str) -> Typed {
+    let quotes: u64 = 0
+    for c in std.bytes.of_str(typed) { if c == '"' { quotes += 1 } }
+    let done = deadvein.rules.words(typed)
+    if typed.is_empty() || (quotes % 2 == 0 && (typed.ends_with(" ") || typed.ends_with("\""))) { return Typed { done, part: "" } }
+    let part = done.pop() catch { std.NotFound { .. } => "" }
+    Typed { done, part }
+}
+
+fn quoted(s: str) -> str { if s.contains(" ") { "\"$s\"" } else { s.clone() } }
+
+fn add(mut out: Vec<Offer>, mut late: Vec<Offer>, base: str, word: str, show: str, about: str, tail: str, part: str) {
+    let o = Offer { text: "$base${quoted(word)}$tail", show: show.clone(), about: about.clone() }
+    let low = deadvein.rules.lower(show)
+    let want = deadvein.rules.lower(part)
+    if low.starts_with(want) || word.starts_with(want) { out.push(o) } else if low.contains(want) { late.push(o) }
+}
+
+pub fn offers(typed: str, k: Known) -> Vec<Offer> {
+    let t = split(typed)
+    let out: Vec<Offer> = []
+    let late: Vec<Offer> = []
+    let base = ""
+    for w in t.done { base.push("${quoted(w)} ") }
+    if t.done.len() == 0 {
+        for l in COMMANDS.lines() {
+            let c = l.split("|")
+            let tail = if BARE.split(" ").contains(c[0]) { "" } else { " " }
+            if c[0].starts_with(t.part) { add(mut out, mut late, "", c[0], c[0], c[1], tail, t.part) }
+        }
+        return out
+    }
+    let c = t.done[0].clone()
+    let n = t.done.len()
+    if c == "deny" || c == "allow" {
+        if n == 1 {
+            for a in k.apps { add(mut out, mut late, base, a.0, a.0, "", " ", t.part) }
+            add(mut out, mut late, base, "*", "any app", "", " ", t.part)
+        }
+        if n == 2 {
+            add(mut out, mut late, base, "*", "all servers", "", "", t.part)
+            let seen: std.Set<str> = std.Set.new()
+            for a in k.apps {
+                if t.done[1] != "*" && deadvein.rules.lower(a.0) != deadvein.rules.lower(t.done[1]) { continue }
+                for s in a.1 {
+                    if deadvein.ip.parse(s).is_none() {
+                        let site = "*.${deadvein.names.site(s)}"
+                        if seen.insert(site.clone()) { add(mut out, mut late, base, site, site, "", "", t.part) }
+                    }
+                    if seen.insert(s.clone()) { add(mut out, mut late, base, s, s, "", "", t.part) }
+                }
+            }
+            add(mut out, mut late, base, "local", "local", "the local network", "", t.part)
+        }
+        if n == 3 {
+            add(mut out, mut late, base, "for=1h", "for=1h", "one hour", "", t.part)
+            add(mut out, mut late, base, "for=1d", "for=1d", "one day", "", t.part)
+            add(mut out, mut late, base, "in", "in", "only when it comes in", "", t.part)
+            add(mut out, mut late, base, "out", "out", "only when it goes out", "", t.part)
+        }
+    }
+    if n == 1 && c == "sort" { for s in SORTS { add(mut out, mut late, base, s, s, "", "", t.part) } }
+    if n == 1 && c == "by" { for s in GROUPS { add(mut out, mut late, base, s, s, "", "", t.part) } }
+    if n == 1 && c == "capture" { for a in k.apps { add(mut out, mut late, base, a.0, a.0, "", "", t.part) } }
+    if n == 1 && c == "sound" { for s in ["on", "off"] { add(mut out, mut late, base, s, s, "", "", t.part) } }
+    if n == 1 && c == "dns" {
+        for m in deadvein.dns.makers() { add(mut out, mut late, base, m.name, m.name, m.about, "", t.part) }
+        add(mut out, mut late, base, "off", "off", "names go out as before", "", t.part)
+    }
+    if n == 1 && (c == "profile" || c == "here") {
+        for s in k.profiles { add(mut out, mut late, base, s, s, "", "", t.part) }
+        add(mut out, mut late, base, "none", "none", "", "", t.part)
+    }
+    out.append_cloned(late)
+    if out.len() == 1 && out[0].text == typed { return [] }
+    out
+}
+
+pub fn ready(typed: str, all: Vec<Offer>) -> bool {
+    if all.len() == 0 { return true }
+    match read(typed) {
+        .Nothing => return false,
+        .Bad { .. } => return false,
+        .Rule { .. } => (),
+        _ => return true,
+    }
+    let t = split(typed)
+    if t.part.is_empty() { return t.done.len() > 1 }
+    if t.done.len() == 0 { return false }
+    let want = deadvein.rules.lower(t.part)
+    for o in all { if deadvein.rules.lower(o.show) == want || deadvein.rules.lower(o.text).ends_with(" $want") { return true } }
+    false
+}

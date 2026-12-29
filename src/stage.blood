@@ -1,0 +1,66 @@
+namespace deadvein.stage
+
+@derive(Copy, Eq)
+pub enum Scene { Heart, Valve, Germ, Strip, Glass }
+
+@derive(Copy)
+pub struct Look { scene: Scene, time: f64 = 0.0, beat: f64 = 0.6, light: f64 = 1.0, open: f64 = 0.0, on: f64 = 1.0, x: f64 = 0.0, y: f64 = 0.0, size: f64 = 1.0, turn: f64 = 0.0 }
+
+@derive(Copy)
+pub struct Vein { from: f64, to: f64 = 0.0, out: f64 = 0.0, back: f64 = 0.0, cut: f64 = 0.0, chosen: f64 = 0.0, age: f64 = 9.0, joins: f64 = 0.0, went: f64 = 0.0, came: f64 = 0.0, born: f64 = -1.0, reach: f64 = 1.0 }
+
+pub const MOST: u64 = 72
+
+pub struct Stage { tried: bool, press: Option<deadvein.metal.Press>, bytes: Vec<u8>, dots: deadvein.dots.Dots }
+
+pub fn Stage.new() -> Stage { Stage { tried: false, press: .None, bytes: [], dots: deadvein.dots.Dots.new() } }
+
+pub fn Stage.ready(mut s: Stage) -> bool needs { deadvein.metal.Metal } {
+    if !s.tried {
+        s.tried = true
+        s.press = deadvein.metal.open(deadvein.art.MSL, "paint")
+    }
+    s.press.is_some()
+}
+
+pub fn Stage.works(s: Stage) -> bool { !s.tried || s.press.is_some() }
+
+fn packed(all: Vec<f64>) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.filled(all.len() * 4, 0u8)
+    for i in 0..all.len() { out.put_u32_le(i * 4, std.f32.to_bits(all[i].to_f32())) }
+    out
+}
+
+fn number(s: Scene) -> f64 {
+    match s {
+        .Heart => 0.0,
+        .Valve => 1.0,
+        .Germ => 2.0,
+        .Strip => 3.0,
+        .Glass => 4.0,
+    }
+}
+
+pub fn Stage.paint(mut s: Stage, mut g: deadvein.grid.Grid, x: u64, y: u64, cols: u64, rows: u64, l: Look, veins: Vec<Vein>) -> bool needs { deadvein.metal.Metal, deadvein.mac.Sys } {
+    if cols == 0 || rows == 0 || !s.ready() { return false }
+    let w = cols * 2
+    let h = rows * 4
+    let count = std.num.min(veins.len(), MOST)
+    let look = packed([w.to_f64(), h.to_f64(), l.time, number(l.scene), l.beat, l.light, l.open, l.on, l.x, l.y, l.size, count.to_f64(), 0.0, l.turn, 0.0, 0.0])
+    let all: Vec<f64> = []
+    for i in 0..std.num.max(count, 1) {
+        let v = if i < count { veins[i] } else { Vein { from: 0.0 } }
+        for n in [v.from, v.to, v.out, v.back, v.cut, v.chosen, v.age, v.joins, v.went, v.came, v.born, v.reach] { all.push(n) }
+    }
+    let drawn = false
+    if s.press is .Some(p) {
+        let own = p
+        drawn = own.print(w, h, look, packed(all), mut s.bytes)
+        s.press = .Some(move own)
+    }
+    if !drawn { return false }
+    s.dots.begin(cols, rows)
+    s.dots.fill(s.bytes)
+    s.dots.show(mut g, x, y, 1.0)
+    true
+}

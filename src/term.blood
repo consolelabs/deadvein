@@ -1,7 +1,7 @@
 namespace deadvein.term
 
 @derive(Copy, Eq)
-pub enum Key { None, Up, Down, Left, Right, PageUp, PageDown, Top, Bottom, Enter, Tab, Back, Delete, Escape, Gone, Other, Char { c: u8 }, Click { x: u64, y: u64 }, Wheel { up: bool, x: u64, y: u64 }, Focus { on: bool } }
+pub enum Key { None, Up, Down, Left, Right, PageUp, PageDown, Top, Bottom, Enter, Tab, Back, Delete, Escape, Gone, Other, Char { c: u8 }, Ctrl { c: u8 }, Click { x: u64, y: u64 }, Wheel { up: bool, x: u64, y: u64 }, Focus { on: bool } }
 
 @derive(Copy, Eq)
 pub struct Size { rows: u64, cols: u64 }
@@ -147,7 +147,8 @@ pub fn Term.key(mut t: Term, ms: i32) -> Key needs { deadvein.mac.Sys } {
     if c == 9 { return .Tab }
     if c == 3 { return .Gone }
     if c == 127 || c == 8 { return .Delete }
-    if c < 32 { return .Other }
+    if c == 0 || c > 27 && c < 32 { return .Other }
+    if c < 27 { return .Ctrl { c: c + 96 } }
     .Char { c }
 }
 

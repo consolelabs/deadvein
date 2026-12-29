@@ -12,15 +12,15 @@ pub enum Kind { New, Cut, Leak, Say }
 
 pub struct Chore { fetch: bool, name: str, url: str, on: bool }
 
-pub struct Desk { wanted: Vec<deadvein.ip.Addr>, heard: Vec<deadvein.names.Heard>, sign: Vec<str>, signed: Vec<(str, str)>, ask_open: bool, ask_shut: bool, forget: bool, gate: Gate, why: str, order: str, order_no: u64, done_no: u64, bad_no: u64, chores: Vec<Chore>, blocks: Vec<deadvein.lists.Block>, said: Vec<str>, left: bool }
+pub struct Desk { wanted: Vec<deadvein.ip.Addr>, heard: Vec<deadvein.names.Heard>, sign: Vec<str>, signed: Vec<(str, str)>, ask_open: bool, ask_shut: bool, forget: bool, gate: Gate, why: str, order: str, order_no: u64, done_no: u64, bad_no: u64, chores: Vec<Chore>, blocks: Vec<deadvein.lists.Block>, fetched: Vec<deadvein.lists.Block>, said: Vec<str>, here: Option<deadvein.network.Here>, on: str, want: Option<deadvein.history.Span>, past: Option<deadvein.history.Past>, grab_pids: str, grab_path: str, grab_got: u64, grab_why: str, bells: Vec<str>, way: deadvein.dns.Way, dns_want: str, dns_root: bool, dns_port: u64, dns_no: u64, dns_done: u64, dns_ok: bool, dns_state: str, dns_why: str, dns_news: bool, dns_bare: bool, dns_count: u64, left: bool }
 
-pub fn Desk.new() -> Desk { Desk { wanted: [], heard: [], sign: [], signed: [], ask_open: false, ask_shut: false, forget: false, gate: .Shut, why: "", order: "", order_no: 0, done_no: 0, bad_no: 0, chores: [], blocks: [], said: [], left: false } }
+pub fn Desk.new() -> Desk { Desk { wanted: [], heard: [], sign: [], signed: [], ask_open: false, ask_shut: false, forget: false, gate: .Shut, why: "", order: "", order_no: 0, done_no: 0, bad_no: 0, chores: [], blocks: [], fetched: [], said: [], here: .None, on: "", want: .None, past: .None, grab_pids: "", grab_path: "", grab_got: 0, grab_why: "", bells: [], way: deadvein.dns.Way.none(), dns_want: "", dns_root: false, dns_port: 0, dns_no: 0, dns_done: 0, dns_ok: false, dns_state: "", dns_why: "", dns_news: false, dns_bare: false, dns_count: 0, left: false } }
 
 pub struct Ask { app: u64, server: u64 }
 
 struct Quick { cut: deadvein.gate.Cut, tick: u64 }
 
-pub struct Engine { s: Setup, book: deadvein.book.Book, names: deadvein.names.Names, shelf: deadvein.rules.Shelf, blocks: Vec<deadvein.lists.Block>, atlas: deadvein.atlas.Atlas, who: Map<u32, deadvein.known.Who>, called: Map<u32, str>, signed: Map<str, str>, reader: deadvein.feed.Reader, demo: deadvein.demo.Demo, log: Vec<Event>, now: i64, profile: str, asking: bool, asks: Vec<Ask>, seen: std.Set<str>, gate: Gate, why: str, order: str, order_no: u64, counted: std.Set<str>, quick: Map<str, Quick>, rules_at: i64, rules_seen: i64, heard_at: u64, quick_at: u64, demo_at: u64, home: deadvein.globe.Spot, updating: bool, feed_over: bool }
+pub struct Engine { s: Setup, book: deadvein.book.Book, names: deadvein.names.Names, shelf: deadvein.rules.Shelf, blocks: Vec<deadvein.lists.Block>, atlas: deadvein.atlas.Atlas, who: Map<u32, deadvein.known.Who>, called: Map<u32, str>, signed: Map<str, str>, reader: deadvein.feed.Reader, demo: deadvein.demo.Demo, log: Vec<Event>, now: i64, profile: str, asking: bool, asks: Vec<Ask>, seen: std.Set<str>, gate: Gate, why: str, order: str, order_no: u64, counted: std.Set<str>, quick: Map<str, Quick>, rules_at: i64, rules_seen: i64, heard_at: u64, quick_at: u64, demo_at: u64, home: deadvein.globe.Spot, updating: bool, feed_over: bool, here: deadvein.network.Here, spots: Vec<deadvein.network.Place>, auto: bool, news: str, past: deadvein.history.Past, past_at: i64, seals: Map<str, str>, sealed: bool, grab: Option<deadvein.grab.Grab>, loud: bool, bell: str, bell_at: u64, dns: str, dns_state: str, dns_why: str, dns_bare: bool }
 
 pub fn Engine.rules_path(e: Engine) -> str { "${deadvein.disk.settings(e.s.home)}/rules" }
 
@@ -28,8 +28,13 @@ pub fn open(s: Setup) -> Engine needs { std.sys.Fs, std.sys.Clock } {
     let now = deadvein.disk.now()
     let atlas = deadvein.atlas.open()
     let text = if s.demo { deadvein.demo.RULES } else { deadvein.disk.text("${deadvein.disk.settings(s.home)}/rules") }
-    let e = Engine { s: s.clone(), book: deadvein.book.Book.new(), names: deadvein.names.Names.new(), shelf: deadvein.rules.load(text, now), blocks: [], atlas, who: Map.new(), called: Map.new(), signed: Map.new(), reader: deadvein.feed.Reader.new(), demo: deadvein.demo.Demo.new(), log: [], now, profile: s.profile.clone(), asking: false, asks: [], seen: std.Set.new(), gate: .Shut, why: "", order: "", order_no: 0, counted: std.Set.new(), quick: Map.new(), rules_at: 0, rules_seen: 0, heard_at: 0, quick_at: 0, demo_at: 0, home: deadvein.globe.Spot { lat: 38.7, lon: -9.1 }, updating: false, feed_over: false }
+    let e = Engine { s: s.clone(), book: deadvein.book.Book.new(), names: deadvein.names.Names.new(), shelf: deadvein.rules.load(text, now), blocks: [], atlas, who: Map.new(), called: Map.new(), signed: Map.new(), reader: deadvein.feed.Reader.new(), demo: deadvein.demo.Demo.new(), log: [], now, profile: s.profile.clone(), asking: false, asks: [], seen: std.Set.new(), gate: .Shut, why: "", order: "", order_no: 0, counted: std.Set.new(), quick: Map.new(), rules_at: 0, rules_seen: 0, heard_at: 0, quick_at: 0, demo_at: 0, home: deadvein.globe.Spot { lat: 38.7, lon: -9.1 }, updating: false, feed_over: false, here: deadvein.network.Here { id: "", on: "" }, spots: [], auto: false, news: "", past: deadvein.history.empty(.Week), past_at: 0, seals: Map.new(), sealed: false, grab: .None, loud: false, bell: "", bell_at: 0, dns: "", dns_state: "", dns_why: "", dns_bare: false }
     e.rules_at = deadvein.disk.changed(e.rules_path())
+    if !s.demo { for l in deadvein.disk.text(seals_path(s.home)).lines() {
+        let p = l.split("\t")
+        if p.len() == 2 { e.seals.insert(p[0].clone(), p[1].clone()) }
+    } }
+    e.pin()
     if s.demo {
         e.book.pins = e.demo.pins(e.atlas)
         e.who = e.demo.who.clone()
@@ -41,16 +46,73 @@ pub fn open(s: Setup) -> Engine needs { std.sys.Fs, std.sys.Clock } {
             b.at = now - 7200
             if k.name == "steven-black" { b.read("collect.brightpixel.example\nstats.overtone.example") }
             if k.name == "peter-lowe" { b.read("ads.brightpixel.example") }
+            if k.name == "spamhaus-drop" { b.every = .Weekly }
             e.blocks.push(b)
         }
         e.asking = false
+        e.here = deadvein.network.Here { id: "02:00:00:00:00:01", on: "en0" }
+        e.spots = [deadvein.network.Place { id: "02:00:00:00:00:01", profile: "", label: "home" }, deadvein.network.Place { id: "02:00:00:00:00:02", profile: "cafe", label: "corner cafe" }]
     } else {
+        e.spots = deadvein.network.parse(deadvein.disk.text(deadvein.network.file(s.home)))
         e.home = deadvein.atlas.home_spot()
+        e.names.recall(deadvein.disk.text(names_path(s.home)), now)
         for t in deadvein.history.read(s.home, 30) { e.seen.insert(pair(t.app, t.server)) }
         e.asking = deadvein.disk.text("${deadvein.disk.settings(s.home)}/mode").trim() == "ask"
+        e.loud = deadvein.disk.text(sounds_path(s.home)).trim() == "on"
+        e.dns = deadvein.disk.text(deadvein.dns.file(s.home)).trim().clone()
+        if e.dns == "off" { e.dns = "" }
     }
     for w in e.shelf.wrong { e.say("rules file, $w") }
     e
+}
+
+pub fn sounds_path(home: str) -> str { "${deadvein.disk.settings(home)}/sounds" }
+
+fn names_path(home: str) -> str { "${deadvein.disk.cache(home)}/names" }
+
+fn seals_path(home: str) -> str { "${deadvein.disk.support(home)}/signatures" }
+
+pub fn Engine.pin(mut e: Engine) { for i in 0..e.shelf.rules.len() { if e.shelf.rules[i].app != "*" { e.shelf.rules[i].from = e.seals.lookup(deadvein.rules.title(e.shelf.rules[i].app)) ?? "" } } }
+
+fn Engine.guarded(e: Engine, a: deadvein.book.App) -> bool {
+    let c = deadvein.rules.Case { app: a.name.clone(), path: a.path.clone(), name: "", addr: .None, port: 0, tcp: true, coming: false, seal: a.seal.clone() }
+    for r in e.shelf.rules { if r.verb == deadvein.rules.Verb.Allow && r.app != "*" && r.live(e.profile, e.now) && deadvein.rules.app_named(r, c) { return true } }
+    false
+}
+
+pub fn Engine.vouch(mut e: Engine, name: str) {
+    let key = deadvein.rules.title(name)
+    for i in 0..e.book.apps.len() {
+        if deadvein.rules.title(e.book.apps[i].name) != key || e.book.apps[i].seal == "?" { continue }
+        let was = e.seals.lookup(key) ?? ""
+        if deadvein.rules.sealed_by(was, e.book.apps[i].seal) { continue }
+        e.seals.insert(key.clone(), if was.is_empty() { e.book.apps[i].seal.clone() } else { "$was|${e.book.apps[i].seal}" })
+        e.sealed = true
+    }
+}
+
+fn Engine.meet(mut e: Engine) needs { std.sys.Fs } {
+    for i in 0..e.book.apps.len() {
+        if e.book.apps[i].seal == "?" || e.book.apps[i].met { continue }
+        e.book.apps[i].met = true
+        let key = deadvein.rules.title(e.book.apps[i].name)
+        let was = e.seals.lookup(key) ?? ""
+        if deadvein.rules.made_by(was, e.book.apps[i].seal) { continue }
+        let name = e.book.apps[i].name.clone()
+        if !was.is_empty() {
+            let guarded = e.guarded(e.book.apps[i])
+            e.say(if guarded { "$name isn't the one you allowed. its signature changed, so deadvein asks again" } else { "$name has a new signature" })
+            if guarded { continue }
+        }
+        e.vouch(name)
+    }
+    if e.sealed && !e.s.demo {
+        e.sealed = false
+        let out = ""
+        for k in e.seals.keys() { out.push("$k\t${e.seals.lookup(k) ?? ""}\n") }
+        let _ = deadvein.disk.write(seals_path(e.s.home), out)
+        e.changed()
+    }
 }
 
 pub fn pair(app: str, server: str) -> str { "$app\t${if deadvein.ip.parse(server).is_some() { server.clone() } else { deadvein.names.site(server) }}" }
@@ -69,6 +131,7 @@ pub fn Engine.event(mut e: Engine, kind: Kind, app: str, server: str, place: str
             }
         }
     }
+    if kind == Kind.Cut && e.bell.is_empty() { e.bell = "cut" }
     e.log.push(Event { at: e.now, kind, app: app.clone(), server: server.clone(), place: place.clone(), why: why.clone(), times: 1 })
     if e.log.len() > 2000 { e.log.drop_front(500) }
 }
@@ -88,6 +151,7 @@ pub fn Engine.reload(mut e: Engine) needs { std.sys.Fs } {
 }
 
 pub fn Engine.changed(mut e: Engine) {
+    e.pin()
     e.book.rev += 1
     e.quick = Map.new()
     e.book.judge_all(e.shelf.rules, e.blocks, e.profile, e.now)
@@ -109,7 +173,7 @@ fn Engine.wide_nets(e: Engine) -> Vec<deadvein.ip.Net> {
     for r in e.shelf.rules {
         if r.verb != deadvein.rules.Verb.Deny || !r.live(e.profile, e.now) || r.app != "*" || r.low > 0 || r.proto != 0 || r.way != 0 { continue }
         match r.to {
-            .Net { net } => out.push(net),
+            .Net { net } => if deadvein.ip.reach(net.base) == deadvein.ip.Reach.World { out.push(net) },
             _ => (),
         }
     }
@@ -169,16 +233,19 @@ pub fn Engine.reason(e: Engine, d: deadvein.book.Doom) -> str {
         .Cut => if e.shelf.at(d.id) is .Some(k) { e.shelf.rules[k].line() } else { "a rule" },
         .Kept => if e.shelf.at(d.id) is .Some(k) { e.shelf.rules[k].line() } else { "a rule" },
         .Listed => if d.id < e.blocks.len() { "on the ${e.blocks[d.id].name} list" } else { "on a list" },
-        .Ask => "asks first",
+        .Ask => "its signature changed",
         .Free => "",
     }
 }
 
 fn Engine.identify(mut e: Engine, sample: Vec<deadvein.feed.Open>) needs { deadvein.mac.Sys } {
     for o in sample {
-        if (e.called.lookup(o.pid) ?? "") == o.name && e.who.contains(o.pid) { continue }
-        e.who.insert(o.pid, deadvein.known.of(o.pid, o.name))
-        e.called.insert(o.pid, o.name.clone())
+        let now = "${deadvein.mac.birth(o.pid)} ${o.name}"
+        if (e.called.lookup(o.pid) ?? "") == now && e.who.contains(o.pid) { continue }
+        let w = deadvein.known.of(o.pid, o.name)
+        if o.pid.to_i32() == deadvein.mac.Sys.getpid() { w.seal = "own" }
+        e.who.insert(o.pid, w)
+        e.called.insert(o.pid, now)
     }
 }
 
@@ -191,12 +258,14 @@ fn Engine.look_up(mut e: Engine, sample: Vec<deadvein.feed.Open>, desk: std.sync
 
 pub fn Engine.sample(mut e: Engine, sample: Vec<deadvein.feed.Open>, desk: std.sync.Mutex<Desk>) needs { deadvein.mac.Sys, std.sys.Fs, std.sys.Clock } {
     e.now = deadvein.disk.now()
+    e.names.now = e.now
     if !e.s.demo {
         e.identify(sample)
         e.look_up(sample, desk)
     }
     let first = e.book.tick == 0
     let fresh = e.book.take(sample, e.who, e.names, e.atlas, e.now)
+    e.meet()
     if e.shelf.rules.len() > 0 {
         for r in e.shelf.rules {
             if r.until > 0 && r.until <= e.now && r.until > e.now - 3 {
@@ -211,10 +280,13 @@ pub fn Engine.sample(mut e: Engine, sample: Vec<deadvein.feed.Open>, desk: std.s
         let s = e.book.apps[f.app].servers[f.server].key.clone()
         let place = e.atlas.places[e.book.apps[f.app].servers[f.server].place].name.clone()
         let doom = e.book.apps[f.app].servers[f.server].doom
-        if first { continue }
+        if first && doom.fate != deadvein.book.Fate.Ask { continue }
         if doom.fate == deadvein.book.Fate.Free || doom.fate == deadvein.book.Fate.Kept { e.event(.New, app, s, place, "") }
         let must = doom.fate == deadvein.book.Fate.Ask
-        if (e.asking && doom.fate == deadvein.book.Fate.Free && !e.seen.contains(pair(app, s))) || must { e.asks.push(Ask { app: f.app, server: f.server }) }
+        if (e.asking && doom.fate == deadvein.book.Fate.Free && !e.seen.contains(pair(app, s)) && !deadvein.known.tame(e.book.apps[f.app].seal, app)) || must {
+            e.asks.push(Ask { app: f.app, server: f.server })
+            e.bell = "ask"
+        }
     }
     for i in 0..e.book.apps.len() { for j in 0..e.book.apps[i].servers.len() { if e.gate == Gate.Open && e.book.apps[i].servers[j].leaks > 0 && e.book.tick % 10 == 0 {
         let app = e.book.apps[i].name.clone()
@@ -224,17 +296,137 @@ pub fn Engine.sample(mut e: Engine, sample: Vec<deadvein.feed.Open>, desk: std.s
     for k in e.quick.keys() { if e.quick.lookup(k) is .Some(q) { if q.tick + 6 < e.book.tick { let _ = e.quick.remove(k) } } }
     if e.counted.len() > 20000 { e.counted = std.Set.new() }
     e.command(desk)
+    e.schedule(desk)
+    e.ring(desk)
+    e.follow_grab(desk)
     if e.book.tick % 60 == 0 { e.keep() }
+}
+
+fn Engine.ring(mut e: Engine, desk: std.sync.Mutex<Desk>) {
+    if e.bell.is_empty() { return }
+    let now = std.perf.now_ns()
+    let what = e.bell.clone()
+    e.bell = ""
+    if !e.loud || now - e.bell_at < 1500000000 { return }
+    e.bell_at = now
+    desk.with { mut d => d.bells.push(what.clone()) }
+}
+
+pub fn Engine.pids_of(e: Engine, name: str) -> str {
+    let out: Vec<str> = []
+    let want = deadvein.rules.title(name)
+    for a in e.book.apps { if deadvein.rules.title(a.name) == want { for i in 0..a.pids.len() { if i + 60 >= a.pids.len() { out.push("${a.pids[i]}") } } } }
+    std.text.join(out, " ")
+}
+
+pub fn Engine.start_grab(mut e: Engine, app: str, desk: std.sync.Mutex<Desk>) -> str needs { deadvein.mac.Sys, std.sys.Fs } {
+    let path = deadvein.grab.file(e.s.home, app, e.now)
+    if !e.s.demo && !deadvein.grab.begin(path) { return "couldn't write to ${deadvein.disk.short(e.s.home, path)}" }
+    e.grab = .Some(deadvein.grab.Grab { app: app.clone(), path: path.clone(), since: e.now, got: 0, pids: "" })
+    desk.with { mut d =>
+        d.grab_path = path.clone()
+        d.grab_pids = ""
+        d.grab_got = 0
+        d.grab_why = ""
+    }
+    e.follow_grab(desk)
+    ""
+}
+
+pub fn Engine.stop_grab(mut e: Engine, desk: std.sync.Mutex<Desk>) {
+    e.grab = .None
+    desk.with { mut d =>
+        d.grab_path = ""
+        d.grab_pids = ""
+    }
+}
+
+fn Engine.follow_grab(mut e: Engine, desk: std.sync.Mutex<Desk>) {
+    if e.grab is .Some(g) {
+        let pids = e.pids_of(g.app)
+        let own = g.clone()
+        if e.s.demo {
+            for a in e.book.apps { if a.name == g.app { own.got += a.out_rate + a.in_rate } }
+            e.grab = .Some(own)
+            return
+        }
+        desk.with { mut d =>
+            own.got = d.grab_got
+            d.grab_pids = pids.clone()
+        }
+        own.pids = pids
+        e.grab = .Some(own)
+    }
 }
 
 pub fn Engine.keep(mut e: Engine) needs { deadvein.mac.Sys, std.sys.Fs } {
     if e.s.demo { return }
-    let _ = deadvein.history.add(e.s.home, deadvein.mac.day(e.now), e.book.tallies(e.atlas))
+    let more = e.book.tallies(e.atlas)
+    let _ = deadvein.history.add(e.s.home, deadvein.mac.day(e.now), more)
+    let _ = deadvein.history.add_hour(e.s.home, e.now, more)
+    let _ = deadvein.disk.write(names_path(e.s.home), e.names.text())
+}
+
+pub fn Engine.look_back(mut e: Engine, span: deadvein.history.Span, desk: std.sync.Mutex<Desk>) needs { deadvein.mac.Sys, std.sys.Fs } {
+    e.past_at = e.now
+    if e.s.demo {
+        e.past = deadvein.demo.chart(span, e.now)
+        return
+    }
+    if e.past.span != span { e.past = deadvein.history.empty(span) }
+    e.keep()
+    desk.with { mut d => d.want = .Some(span) }
+}
+
+fn Engine.schedule(mut e: Engine, desk: std.sync.Mutex<Desk>) {
+    if e.s.demo { return }
+    for i in 0..e.blocks.len() {
+        if !e.blocks[i].due(e.now) { continue }
+        e.blocks[i].tried = e.now
+        let b = e.blocks[i].listing()
+        desk.with { mut d => d.chores.push(Chore { fetch: true, name: b.name.clone(), url: b.url.clone(), on: b.on }) }
+    }
+}
+
+pub fn Engine.turn_to(mut e: Engine, profile: str, desk: std.sync.Mutex<Desk>) {
+    e.profile = profile.clone()
+    e.changed()
+    e.command(desk)
+}
+
+pub fn Engine.arrive(mut e: Engine, h: deadvein.network.Here, desk: std.sync.Mutex<Desk>) {
+    if h.id.is_empty() || h.id == e.here.id { return }
+    let first = e.here.id.is_empty()
+    e.here = h.clone()
+    if deadvein.network.find(e.spots, h.id) is .Some(p) {
+        if first && !e.s.profile.is_empty() { return }
+        e.auto = true
+        if p.profile == e.profile { return }
+        e.turn_to(p.profile, desk)
+        e.news = "${if p.label.is_empty() { "you know this network" } else { "this is ${p.label}" }}. ${if p.profile.is_empty() { "no profile" } else { "${p.profile} profile" }} from now on"
+        e.say(e.news.clone())
+        return
+    }
+    if first { return }
+    if e.auto && !e.profile.is_empty() {
+        e.turn_to("", desk)
+        e.news = "new network, so no profile"
+    } else { e.news = "new network" }
+    e.auto = false
+    e.say(e.news.clone())
+    if e.shelf.profiles().len() > 0 { e.news.push(". :here picks one for it") }
+}
+
+pub fn Engine.stay(mut e: Engine, profile: str, label: str, desk: std.sync.Mutex<Desk>) -> bool needs { std.sys.Fs } {
+    e.spots = deadvein.network.put(e.spots, deadvein.network.Place { id: e.here.id.clone(), profile: profile.clone(), label: label.clone() })
+    e.auto = true
+    if profile != e.profile { e.turn_to(profile, desk) }
+    e.s.demo || deadvein.disk.write(deadvein.network.file(e.s.home), deadvein.network.text(e.spots))
 }
 
 fn Engine.hunted(e: Engine, app: deadvein.book.App) -> bool {
     if e.asks.len() > 0 { for a in e.asks { if e.book.apps[a.app].key == app.key { return true } } }
-    let c = deadvein.rules.Case { app: app.name.clone(), path: app.path.clone(), name: "", addr: .None, port: 0, tcp: true, coming: false }
+    let c = deadvein.rules.Case { app: app.name.clone(), path: app.path.clone(), name: "", addr: .None, port: 0, tcp: true, coming: false, seal: app.seal.clone() }
     for r in e.shelf.rules { if r.verb == deadvein.rules.Verb.Deny && r.app != "*" && r.live(e.profile, e.now) && deadvein.rules.app_fits(r, c) { return true } }
     false
 }
@@ -250,7 +442,7 @@ pub fn Engine.hunt(mut e: Engine, desk: std.sync.Mutex<Desk>) needs { deadvein.s
                 if deadvein.ip.reach(l.far) == deadvein.ip.Reach.Own { continue }
                 let key = deadvein.names.link_key(l.tcp, l.near, l.far, l.port)
                 let (name, _) = e.names.of(key, l.far)
-                let c = deadvein.rules.Case { app: e.book.apps[i].name.clone(), path: e.book.apps[i].path.clone(), name, addr: .Some(l.far), port: l.port, tcp: l.tcp, coming: false }
+                let c = deadvein.rules.Case { app: e.book.apps[i].name.clone(), path: e.book.apps[i].path.clone(), name, addr: .Some(l.far), port: l.port, tcp: l.tcp, coming: false, seal: e.book.apps[i].seal.clone() }
                 let d = deadvein.book.decide(e.shelf.rules, e.blocks, c, e.profile, e.now)
                 if d.fate == deadvein.book.Fate.Cut || d.fate == deadvein.book.Fate.Listed { fresh.push((key, deadvein.gate.Cut { tcp: l.tcp, near: l.near, far: l.far, port: l.port })) }
             }
@@ -270,16 +462,20 @@ fn Engine.add_quick(mut e: Engine, fresh: Vec<(str, deadvein.gate.Cut)>, desk: s
 
 fn Engine.hear(mut e: Engine, all: Vec<deadvein.names.Heard>, desk: std.sync.Mutex<Desk>) {
     let fresh: Vec<(str, deadvein.gate.Cut)> = []
+    let own = if deadvein.dns.pick(e.dns, e.s.real) is .Some(p) { deadvein.dns.host(p.url) } else { "" }
     let special = false
     for r in e.shelf.rules { if r.verb == deadvein.rules.Verb.Allow && r.app != "*" && r.live(e.profile, e.now) { special = true } }
     for h in all {
         e.names.hear(h)
-        if h.how != deadvein.names.How.Tls || e.gate != Gate.Open || special { continue }
-        let c = deadvein.rules.Case { app: "", path: "", name: h.name.clone(), addr: .Some(h.addr), port: 443, tcp: true, coming: false }
+        if h.how != deadvein.names.How.Tls || e.gate != Gate.Open || special || h.name == own { continue }
+        let part = h.key.split(" ")
+        let tcp = h.key.starts_with("t")
+        let port = if part.len() == 3 { std.num.parse_u64(part[2]) ?? 0 } else { 0 }
+        let c = deadvein.rules.Case { app: "", path: "", name: h.name.clone(), addr: .Some(h.addr), port, tcp, coming: false }
         let d = deadvein.book.decide(e.shelf.rules, e.blocks, c, e.profile, e.now)
         if d.fate != deadvein.book.Fate.Cut && d.fate != deadvein.book.Fate.Listed { continue }
-        let near = std.num.parse_u64(h.key.split(" ")[0].replace("t", "")) ?? 0
-        if near > 0 { fresh.push((h.key.clone(), deadvein.gate.Cut { tcp: true, near, far: h.addr, port: 443 })) }
+        let near = std.num.parse_u64(part[0].replace("t", "").replace("u", "")) ?? 0
+        if near > 0 && port > 0 { fresh.push((h.key.clone(), deadvein.gate.Cut { tcp, near, far: h.addr, port })) }
     }
     e.add_quick(fresh, desk)
 }
@@ -289,36 +485,74 @@ pub fn Engine.sync(mut e: Engine, desk: std.sync.Mutex<Desk>) {
     let heard: Vec<deadvein.names.Heard> = []
     let signed: Vec<(str, str)> = []
     let blocks: Vec<deadvein.lists.Block> = []
+    let fetched: Vec<deadvein.lists.Block> = []
     let said: Vec<str> = []
+    let here: Option<deadvein.network.Here> = .None
+    let past: Option<deadvein.history.Past> = .None
     let gate = e.gate
     let why = ""
     let bad: u64 = 0
     let busy = false
+    let lost = ""
+    let news = false
+    let bare = e.dns_bare
     desk.with { mut d =>
+        lost = d.grab_why.clone()
+        d.grab_why = ""
+        d.dns_want = e.dns.clone()
+        news = d.dns_news
+        d.dns_news = false
+        e.dns_state = d.dns_state.clone()
+        e.dns_why = d.dns_why.clone()
+        e.dns_bare = d.dns_bare && d.dns_state == "on"
         heard = std.mem.take(mut d.heard)
         signed = std.mem.take(mut d.signed)
         blocks = std.mem.take(mut d.blocks)
+        fetched = std.mem.take(mut d.fetched)
         said = std.mem.take(mut d.said)
+        here = d.here.clone()
+        d.here = .None
+        past = d.past.clone()
+        d.past = .None
         gate = d.gate
         why = d.why.clone()
         bad = d.bad_no
         busy = d.chores.len() > 0
     }
     e.updating = busy
+    if !lost.is_empty() {
+        e.stop_grab(desk)
+        e.news = lost.clone()
+        e.say(lost)
+    }
+    if news && !e.dns.is_empty() && e.dns_state != "waiting" {
+        e.news = if e.dns_state == "on" { "names are encrypted, through ${e.dns}" } else { e.dns_why.clone() }
+        if !e.news.is_empty() { e.say(e.news.clone()) }
+    }
+    if bare != e.dns_bare { e.say(if e.dns_bare { "${e.dns} stopped answering. names go out as before until it's back" } else { "names are encrypted again" }) }
     if heard.len() > 0 { e.hear(heard, desk) }
     for x in signed { e.signed.insert(x.0.clone(), x.1.clone()) }
     for s in said { e.say(s) }
-    if blocks.len() > 0 {
+    if past is .Some(p) { if p.span == e.past.span { e.past = p.clone() } }
+    if here is .Some(h) { e.arrive(h, desk) }
+    if blocks.len() + fetched.len() > 0 {
         for b in blocks {
-            let k = e.blocks.len()
-            for i in 0..e.blocks.len() { if e.blocks[i].name == b.name { k = i } }
-            if k == e.blocks.len() {
-                e.blocks.push(b.clone())
-                continue
+            let mine = false
+            for x in e.blocks { if x.name == b.name { mine = true } }
+            if !mine { e.blocks.push(b.clone()) }
+        }
+        for b in fetched {
+            for i in 0..e.blocks.len() {
+                if e.blocks[i].name != b.name { continue }
+                let was = e.blocks[i].trouble.clone()
+                let own = b.clone()
+                own.on = e.blocks[i].on
+                own.every = e.blocks[i].every
+                own.hits = e.blocks[i].hits
+                own.tried = e.now
+                e.blocks[i] = own
+                if !b.trouble.is_empty() && b.trouble != was { e.say("${b.name}, ${b.trouble}") }
             }
-            let hits = e.blocks[k].hits
-            e.blocks[k] = b.clone()
-            e.blocks[k].hits = hits
         }
         e.blocks.sort_by { x, y => x.name.cmp(y.name) }
         e.changed()
@@ -330,11 +564,12 @@ pub fn Engine.sync(mut e: Engine, desk: std.sync.Mutex<Desk>) {
         if gate == Gate.Open {
             e.order_no = 0
             e.counted = std.Set.new()
-            e.say("started blocking")
+            e.book.start_cutting()
+            e.say("started denying")
             e.command(desk)
         }
-        if gate == Gate.Failed { e.say("can't block. ${e.why}") }
-        if gate == Gate.Shut { e.say("stopped blocking") }
+        if gate == Gate.Failed { e.say("can't deny. ${e.why}") }
+        if gate == Gate.Shut { e.say("stopped denying") }
     }
 }
 
@@ -413,7 +648,7 @@ pub fn lookups(desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) needs { d
 pub fn errands(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) needs { deadvein.mac.Sys, std.sys.Fs, std.sys.Process } {
     if s.demo { return }
     for l in deadvein.lists.listed(s.home) {
-        let b = deadvein.lists.load(s.home, l.0, l.1, l.2)
+        let b = deadvein.lists.load(s.home, l)
         desk.with { mut d => d.blocks.push(b.clone()) }
     }
     while stop.load(.Relaxed) == 0 {
@@ -429,13 +664,12 @@ pub fn errands(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>)
             continue
         }
         if chore is .Some(c) {
-            let why = if c.fetch { deadvein.lists.fetch(s.home, c.name, c.url) } else { "" }
-            let b = deadvein.lists.load(s.home, c.name, c.url, c.on)
+            let why = if c.fetch { deadvein.lists.fetch(s.home, deadvein.lists.curl(s.home, s.real), c.name, c.url) } else { "" }
+            let b = deadvein.lists.load(s.home, deadvein.lists.Listing { name: c.name.clone(), url: c.url.clone(), on: c.on })
             if !why.is_empty() { b.trouble = why.clone() }
             desk.with { mut d =>
-                d.blocks.push(b.clone())
+                d.fetched.push(b.clone())
                 d.chores.drop_front(1)
-                if !why.is_empty() { d.said.push("${c.name}, $why") }
             }
             continue
         }
@@ -443,18 +677,124 @@ pub fn errands(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>)
     }
 }
 
-pub fn keeper(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) needs { deadvein.mac.Sys, std.sys.Process } {
+pub fn scout(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) needs { deadvein.mac.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let horn = deadvein.tool.nobody()
+    let t = deadvein.network.tools(s.home, s.real)
+    let next: u64 = 0
+    let pruned: u64 = 0
+    while stop.load(.Relaxed) == 0 {
+        let want: Option<deadvein.history.Span> = .None
+        let bell = ""
+        desk.with { mut d =>
+            if d.bells.len() > 0 { bell = d.bells.remove(0) catch { std.NotFound { .. } => "" } }
+            want = d.want
+            d.want = .None
+        }
+        if horn.len_linear() > 0 { if deadvein.tool.ended(mut horn[0], 0) { deadvein.tool.finish(mut horn) } }
+        if !bell.is_empty() && horn.len_linear() == 0 { deadvein.tool.start([if s.real { "/usr/bin/afplay" } else { "${s.home}/bin/afplay" }, "-v", "0.6", "-r", if bell == "cut" { "0.6" } else { "0.8" }, "/System/Library/Sounds/${if bell == "cut" { "Bottle" } else { "Submarine" }}.aiff"], false, mut horn) }
+        if s.demo {
+            let _ = deadvein.mac.Sys.usleep(40000)
+            continue
+        }
+        if want is .Some(w) {
+            let p = deadvein.history.chart(s.home, w, deadvein.disk.now())
+            desk.with { mut d => d.past = .Some(p.clone()) }
+        }
+        let now = std.perf.now_ns()
+        if now >= next {
+            next = now + 5000000000
+            let h = deadvein.network.look(t)
+            desk.with { mut d =>
+                d.here = .Some(h.clone())
+                if !h.on.is_empty() { d.on = h.on.clone() }
+            }
+        }
+        if now >= pruned {
+            pruned = now + 21600000000000
+            deadvein.history.prune(s.home, deadvein.disk.now())
+        }
+        let _ = deadvein.mac.Sys.usleep(40000)
+    }
+    deadvein.tool.done(move horn)
+}
+
+pub struct Net { path: str, pids: str, held: Vec<u8>, got: u64 }
+
+pub fn Net.pour(mut n: Net, mut nets: Vec<std.sys.IoChild>, wait_ns: u64) -> str needs { std.sys.Fs } {
+    for _ in 0u64..32u64 {
+        let more = std.bytes.Bytes.with_capacity(65536)
+        let how = deadvein.tool.listen(mut nets[0], mut more, wait_ns)
+        if how == deadvein.tool.Heard.Over { return "macOS stopped the capture" }
+        if how == deadvein.tool.Heard.Quiet { return "" }
+        for x in more.view_of() { n.held.push(x) }
+        let size = deadvein.grab.whole(n.held) ?? 0
+        if size == 0 { continue }
+        if !n.path.is_empty() && !deadvein.grab.append(n.path, n.held.view_of()[0..size]) { return "couldn't write the capture. is the disk full?" }
+        n.got += size
+        n.held = n.held.slice(size, n.held.len())
+    }
+    ""
+}
+
+fn Net.turn(mut n: Net, mut nets: Vec<std.sys.IoChild>, desk: std.sync.Mutex<Desk>) needs { std.sys.Fs, std.sys.Process } {
+    let path = ""
+    let pids = ""
+    desk.with { mut d =>
+        path = d.grab_path.clone()
+        pids = d.grab_pids.clone()
+    }
+    if n.path.is_empty() && path.is_empty() { return }
+    let why = ""
+    if nets.len_linear() == 0 { why = "capturing needs your password" } else {
+        if path != n.path && !n.path.is_empty() {
+            let _ = deadvein.gate.tell(mut nets[0], "")
+            let _ = n.pour(mut nets, 150000000)
+        }
+        if path != n.path {
+            n.path = path.clone()
+            n.pids = ""
+            n.held.clear()
+            n.got = 0
+        }
+        if !path.is_empty() && pids != n.pids {
+            n.pids = pids.clone()
+            if !deadvein.gate.tell(mut nets[0], pids) { why = "macOS stopped the capture" }
+        }
+        if !path.is_empty() && why.is_empty() { why = n.pour(mut nets, 0) }
+    }
+    if !why.is_empty() {
+        n.path = ""
+        n.pids = ""
+        deadvein.tool.finish(mut nets)
+    }
+    desk.with { mut d =>
+        if d.grab_path == path { d.grab_got = n.got }
+        if !why.is_empty() && !path.is_empty() {
+            d.grab_why = why.clone()
+            d.grab_path = ""
+        }
+    }
+}
+
+pub fn keeper(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) needs { deadvein.names.Cipher, deadvein.mac.Sys, std.sys.Fs, std.sys.Process } {
     let t = deadvein.gate.tools(s.home, s.real)
+    let nets = deadvein.tool.nobody()
+    let book = deadvein.tool.nobody()
+    let net = Net { path: "", pids: "", held: [], got: 0 }
+    let named: u64 = 0
     let gate = deadvein.tool.nobody()
     let ears = deadvein.tool.nobody()
     let tap = deadvein.names.Tap.new()
+    let on = ""
     let since: u64 = 0
     while stop.load(.Relaxed) == 0 {
         let want = false
         let halt = false
         let forget = false
         let order: Option<(str, u64)> = .None
+        let route = ""
         desk.with { mut d =>
+            route = d.on.clone()
             want = d.ask_open
             forget = d.forget
             halt = d.ask_shut
@@ -471,7 +811,10 @@ pub fn keeper(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) 
         if want && gate.len_linear() == 0 {
             desk.with { mut d => d.gate = .Opening }
             deadvein.gate.open(t, mut gate)
-            deadvein.gate.listen(t, deadvein.gate.route(), mut ears)
+            on = if route.is_empty() { deadvein.gate.route() } else { route.clone() }
+            deadvein.gate.listen(t, on, mut ears)
+            if nets.len_linear() == 0 { deadvein.gate.grabber(t, mut nets) }
+            if book.len_linear() == 0 { deadvein.gate.names(t, deadvein.dns.tool(s.home, s.real), mut book) }
             tap = deadvein.names.Tap.new()
             since = std.perf.now_ns()
             let word = if gate.len_linear() > 0 { deadvein.gate.reply(mut gate[0], 15) } else { "over" }
@@ -487,7 +830,12 @@ pub fn keeper(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) 
                 deadvein.tool.finish(mut gate)
                 deadvein.tool.finish(mut ears)
             }
+            if word == "over" {
+                deadvein.tool.finish(mut nets)
+                deadvein.tool.finish(mut book)
+            }
             desk.with { mut d =>
+                d.dns_root = book.len_linear() > 0
                 d.gate = if ok { .Open } else { .Failed }
                 d.why = if ok { "" } else if word == "closed" { "this Mac's firewall doesn't accept extra rules. restart to reset it" } else { "macOS refused" }
                 d.done_no = 0
@@ -506,9 +854,13 @@ pub fn keeper(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) 
                 deadvein.tool.finish(mut ears)
                 desk.with { mut d =>
                     d.gate = .Failed
-                    d.why = "the firewall refused a rule. every cut was lifted"
+                    d.why = "the firewall refused a rule, so everything gets through"
                 }
             }
+        }
+        if ears.len_linear() > 0 && !route.is_empty() && route != on {
+            on = route.clone()
+            deadvein.gate.tune(mut ears[0], on)
         }
         if ears.len_linear() > 0 {
             let got = std.bytes.Bytes.with_capacity(8192)
@@ -517,8 +869,27 @@ pub fn keeper(s: Setup, desk: std.sync.Mutex<Desk>, stop: std.sync.Atomic<u64>) 
                 if more.len() > 0 { desk.with { mut d => d.heard.append_cloned(more) } }
             }
         }
+        net.turn(mut nets, desk)
+        let port: u64 = 0
+        let no: u64 = 0
+        desk.with { mut d =>
+            port = d.dns_port
+            no = d.dns_no
+        }
+        if no != named {
+            named = no
+            let ok = if book.len_linear() > 0 { if deadvein.gate.tell(mut book[0], "$port") { deadvein.gate.reply(mut book[0], 5) == "ok" } else { false } } else { port == 0 }
+            desk.with { mut d =>
+                d.dns_done = no
+                d.dns_ok = ok
+            }
+        }
         let _ = deadvein.mac.Sys.usleep(if gate.len_linear() > 0 { 12000 } else { 50000 })
     }
+    deadvein.tool.finish(mut book)
+    deadvein.tool.finish(mut nets)
+    deadvein.tool.done(move book)
+    deadvein.tool.done(move nets)
     deadvein.tool.finish(mut ears)
     deadvein.tool.finish(mut gate)
     deadvein.tool.done(move ears)

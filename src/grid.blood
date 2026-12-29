@@ -1,7 +1,7 @@
 namespace deadvein.grid
 
 @derive(Copy, Eq)
-pub enum Ink { Text, Gray, Faint, Red, Dried, Bone, Ash, Smoke, Night }
+pub enum Ink { Text, Gray, Faint, Red, Dried, Bone, Ash, Smoke, Night, Flush, Deep }
 
 @derive(Copy, Eq)
 pub enum Back { None, Row, Red, Dried }
@@ -50,6 +50,14 @@ pub fn Grid.set(mut g: Grid, x: u64, y: u64, c: Cell) { if x < g.cols && y < g.r
 pub fn Grid.tint(mut g: Grid, x: u64, y: u64, width: u64, back: Back) {
     if y >= g.rows { return }
     for i in x..std.num.min(x + width, g.cols) { g.now[y * g.cols + i].back = back }
+}
+
+pub fn Grid.flood(mut g: Grid, x: u64, y: u64, width: u64, back: Back, ink: Ink) {
+    if y >= g.rows { return }
+    for i in x..std.num.min(x + width, g.cols) {
+        g.now[y * g.cols + i].back = back
+        g.now[y * g.cols + i].ink = ink
+    }
 }
 
 pub fn Grid.write(mut g: Grid, x: u64, y: u64, room: u64, s: str, ink: Ink, bold: bool) -> u64 {
@@ -108,6 +116,8 @@ fn ink_code(t: Theme, ink: Ink) -> str {
             .Ash => if light { "38;2;96;96;96" } else { "38;2;166;166;166" },
             .Smoke => if light { "38;2;150;150;150" } else { "38;2;104;104;104" },
             .Night => "38;2;13;13;13",
+            .Flush => if light { "38;2;236;72;96" } else { "38;2;255;112;122" },
+            .Deep => if light { "38;2;150;24;44" } else { "38;2;168;22;46" },
         }
     }
     match ink {
@@ -120,6 +130,8 @@ fn ink_code(t: Theme, ink: Ink) -> str {
         .Ash => if light { "38;5;241" } else { "38;5;248" },
         .Smoke => if light { "38;5;246" } else { "38;5;242" },
         .Night => "38;5;232",
+        .Flush => if light { "38;5;204" } else { "38;5;210" },
+        .Deep => if light { "38;5;88" } else { "38;5;124" },
     }
 }
 
@@ -127,7 +139,7 @@ fn back_code(t: Theme, back: Back) -> str {
     let light = t.ground == deadvein.term.Ground.Light
     match (back, t.colors) {
         (.None, _) => "49",
-        (.Row, .None) => "49",
+        (.Row, .None) => "7",
         (.Red, .None) => "7",
         (.Dried, .None) => "49",
         (.Row, .Full) => if light { "48;2;235;235;235" } else { "48;2;34;34;34" },

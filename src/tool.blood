@@ -39,6 +39,18 @@ pub fn start(words: Vec<str>, talk: bool, mut out: Vec<std.sys.IoChild>) needs {
     out.push_linear(move c)
 }
 
+pub fn share(words: Vec<str>, mut out: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { .. } => return }
+    out.push_linear(move c)
+}
+
+pub fn ended(mut c: std.sys.IoChild, wait_ns: u64) -> bool {
+    let left = c.wait_within(wait_ns) catch { std.sys.IoError { .. } => return true }
+    left.is_some()
+}
+
 fn end(move x: std.sys.IoChild) needs { std.sys.Process } {
     x.close_stdin()
     let left = x.wait_within(3000000000) catch { std.sys.IoError { .. } => .None }

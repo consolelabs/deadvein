@@ -63,12 +63,166 @@ pub fn read(home: str, last: u64) -> Vec<Tally> needs { std.sys.Fs } {
     out
 }
 
-pub fn day_total(home: str, day: str) -> (u64, u64) needs { std.sys.Fs } {
-    let a: u64 = 0
-    let b: u64 = 0
-    for t in parse(deadvein.disk.text("${folder(home)}/$day")) {
-        a += t.out
-        b += t.coming
+@derive(Copy, Eq)
+pub enum Span { Day, Week, Month, Year }
+
+pub struct Line { app: str, out: Vec<u64>, coming: Vec<u64>, sent: u64, got: u64, servers: Vec<Tally> }
+
+pub struct Past { span: Span, starts: Vec<i64>, out: Vec<u64>, coming: Vec<u64>, lines: Vec<Line> }
+
+pub fn span_word(s: Span) -> str {
+    match s {
+        .Day => "day",
+        .Week => "week",
+        .Month => "month",
+        .Year => "year",
     }
-    (a, b)
+}
+
+pub fn span_of(s: str) -> Option<Span> {
+    if s == "day" { return .Some(Span.Day) }
+    if s == "week" { return .Some(Span.Week) }
+    if s == "month" { return .Some(Span.Month) }
+    if s == "year" { return .Some(Span.Year) }
+    .None
+}
+
+pub fn span_after(s: Span) -> Span {
+    match s {
+        .Day => .Week,
+        .Week => .Month,
+        .Month => .Year,
+        .Year => .Day,
+    }
+}
+
+pub fn bars(s: Span) -> u64 {
+    match s {
+        .Day => 24,
+        .Week => 7,
+        .Month => 30,
+        .Year => 52,
+    }
+}
+
+pub fn title(s: Span) -> str {
+    match s {
+        .Day => "the last 24 hours",
+        .Week => "the last 7 days",
+        .Month => "the last 30 days",
+        .Year => "the last 12 months",
+    }
+}
+
+fn hours(home: str) -> str { "${deadvein.disk.support(home)}/hours" }
+
+pub fn noon(now: i64) -> i64 needs { deadvein.mac.Sys } {
+    let m = deadvein.mac.local(now)
+    now - (m.hour.to_i64() - 12) * 3600 - m.min.to_i64() * 60 - m.sec.to_i64()
+}
+
+pub fn add_hour(home: str, now: i64, more: Vec<Tally>) -> bool needs { std.sys.Fs } {
+    if more.len() == 0 { return true }
+    let path = "${hours(home)}/${now / 3600}"
+    if !deadvein.disk.exists(path) && !deadvein.disk.write(path, "") { return false }
+    deadvein.disk.write(path, text(merge(parse(deadvein.disk.text(path)), more)))
+}
+
+pub fn prune(home: str, now: i64) needs { deadvein.mac.Sys, std.sys.Fs } {
+    let oldest = deadvein.mac.day(noon(now) - 366 * 86400)
+    for d in days(home) { if d.cmp(oldest) == std.Ordering.Less { deadvein.disk.remove("${folder(home)}/$d") } }
+    let all = std.sys.Fs.list(hours(home)) catch { std.sys.IoError { .. } => return }
+    for e in all {
+        let n = std.num.parse_i64(e.name) ?? 0
+        if n > 0 && n < now / 3600 - 48 { deadvein.disk.remove("${hours(home)}/${e.name}") }
+    }
+}
+
+pub fn empty(s: Span) -> Past { Past { span: s, starts: [], out: std.Vec.filled(bars(s), 0u64), coming: std.Vec.filled(bars(s), 0u64), lines: [] } }
+
+pub struct Sum { past: Past, at: Map<str, u64>, own: Map<str, u64> }
+
+pub fn Sum.new(s: Span) -> Sum { Sum { past: empty(s), at: Map.new(), own: Map.new() } }
+
+pub fn Sum.add(mut s: Sum, k: u64, more: Vec<Tally>) {
+    let n = bars(s.past.span)
+    for t in more {
+        s.past.out[k] += t.out
+        s.past.coming[k] += t.coming
+        let i = s.past.lines.len()
+        if s.at.lookup(t.app) is .Some(x) { i = x } else {
+            s.at.insert(t.app.clone(), i)
+            s.past.lines.push(Line { app: t.app.clone(), out: std.Vec.filled(n, 0u64), coming: std.Vec.filled(n, 0u64), sent: 0, got: 0, servers: [] })
+        }
+        s.past.lines[i].out[k] += t.out
+        s.past.lines[i].coming[k] += t.coming
+        s.past.lines[i].sent += t.out
+        s.past.lines[i].got += t.coming
+        let key = "${t.app}\t${t.server}"
+        if s.own.lookup(key) is .Some(j) {
+            s.past.lines[i].servers[j].out += t.out
+            s.past.lines[i].servers[j].coming += t.coming
+        } else {
+            s.own.insert(key, s.past.lines[i].servers.len())
+            s.past.lines[i].servers.push(t.clone())
+        }
+    }
+}
+
+pub fn Sum.done(mut s: Sum) -> Past {
+    for i in 0..s.past.lines.len() {
+        s.past.lines[i].servers.sort_by { a, b => (b.out + b.coming).cmp(a.out + a.coming) }
+        if s.past.lines[i].servers.len() > 12 { s.past.lines[i].servers = s.past.lines[i].servers.slice(0, 12) }
+    }
+    s.past.lines.sort_by { a, b => if a.sent + a.got == b.sent + b.got { a.app.cmp(b.app) } else { (b.sent + b.got).cmp(a.sent + a.got) } }
+    s.past.clone()
+}
+
+pub fn starts(span: Span, now: i64) -> Vec<i64> needs { deadvein.mac.Sys } {
+    let n = bars(span)
+    let out: Vec<i64> = []
+    if span == Span.Day {
+        for k in 0..n { out.push((now / 3600 - (n - 1 - k).to_i64()) * 3600) }
+        return out
+    }
+    let each: i64 = if span == Span.Year { 7 } else { 1 }
+    for k in 0..n { out.push(noon(now) - ((n - k).to_i64() * each - 1) * 86400) }
+    out
+}
+
+pub fn chart(home: str, span: Span, now: i64) -> Past needs { deadvein.mac.Sys, std.sys.Fs } {
+    let s = Sum.new(span)
+    let from = starts(span, now)
+    s.past.starts = from.clone()
+    if span == Span.Day {
+        for k in 0..from.len() { s.add(k, parse(deadvein.disk.text("${hours(home)}/${from[k] / 3600}"))) }
+        return s.done()
+    }
+    let have: std.Set<str> = std.Set.new()
+    for d in days(home) { have.insert(d.clone()) }
+    let each: i64 = if span == Span.Year { 7 } else { 1 }
+    for k in 0..from.len() {
+        for d in 0..each {
+            let day = deadvein.mac.day(from[k] + d * 86400)
+            if have.contains(day) { s.add(k, parse(deadvein.disk.text("${folder(home)}/$day"))) }
+        }
+    }
+    s.done()
+}
+
+pub fn label(span: Span, at: i64) -> str needs { deadvein.mac.Sys } {
+    match span {
+        .Day => deadvein.mac.hour(at),
+        .Week => deadvein.mac.weekday(at),
+        .Month => deadvein.mac.date(at),
+        .Year => deadvein.mac.month(at),
+    }
+}
+
+pub fn when(span: Span, at: i64) -> str needs { deadvein.mac.Sys } {
+    match span {
+        .Day => "${deadvein.mac.weekday(at)} ${deadvein.mac.hour(at)}",
+        .Year => "the week from ${deadvein.mac.date(at)}",
+        _ => "${deadvein.mac.weekday(at)} ${deadvein.mac.date(at)}",
+    }
 }

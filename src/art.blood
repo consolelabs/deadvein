@@ -1,0 +1,451 @@
+namespace deadvein.art
+
+pub const MSL: str = r#"#include <metal_stdlib>
+using namespace metal;
+
+struct Look { float w, h, time, scene; float beat, light, open, on; float x, y, size, count; float pick, turn, load, spare; };
+struct Vein { float from, to, out, back; float cut, chosen, age, joins; float went, came, born, reach; };
+struct Hit { float tone; int kind; };
+
+constant int BONE = 0, RED = 1, DRIED = 2, FLESH = 3, QUIET = 4;
+
+static float hash(float n) { return fract(sin(n * 127.1 + 3.7) * 43758.547); }
+static float2 spin(float2 p, float a) { float c = cos(a), s = sin(a); return float2(c * p.x - s * p.y, s * p.x + c * p.y); }
+static float join(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
+static float egg(float3 p, float3 r) { float a = length(p / r), b = length(p / (r * r)); return a * (a - 1.0) / max(b, 1e-4); }
+static float cone(float3 p, float3 a, float3 b, float ra, float rb) { float3 d = b - a; float h = clamp(dot(p - a, d) / dot(d, d), 0.0, 1.0); return length(p - a - d * h) - mix(ra, rb, h); }
+static float line(float2 p, float2 a, float2 b) { float2 d = b - a; return length(p - a - d * clamp(dot(p - a, d) / dot(d, d), 0.0, 1.0)); }
+static float squeeze(float beat, float at, float up, float down) { float u = fract(beat - at); return u < up ? smoothstep(0.0, up, u) : 1.0 - smoothstep(up, up + down, u); }
+
+static float2 heart(float3 p, float beat) {
+  float sys = squeeze(beat, 0.0, 0.11, 0.34), atr = squeeze(beat, 0.80, 0.09, 0.16);
+  float3 q = p - float3(0.02, 0.18, 0.0);
+  q.xz = spin(q.xz, sys * 0.16 * (0.2 - q.y));
+  q /= 1.0 - 0.085 * sys;
+  q += float3(0.02, 0.18, 0.0);
+  float left = cone(q, float3(0.15, 0.05, -0.02), float3(0.37, -0.68, 0.12), 0.53, 0.20);
+  float right = cone(q, float3(-0.22, 0.02, 0.18), float3(0.16, -0.56, 0.22), 0.42, 0.20);
+  float body = join(left, right, 0.16);
+  float3 a = p * (1.0 + 0.07 * atr);
+  float ears = egg(a - float3(-0.50, 0.27, 0.02), float3(0.25, 0.31, 0.27));
+  ears = min(ears, egg(a - float3(0.47, 0.42, -0.16), float3(0.25, 0.20, 0.24)));
+  ears = join(ears, egg(a - float3(0.44, 0.33, 0.16), float3(0.17, 0.11, 0.13)), 0.05);
+  body = join(body, ears, 0.045);
+  float w = 0.018 * squeeze(beat, 0.08, 0.12, 0.3);
+  float3 r = p - float3(0.09, 0.80, -0.04);
+  r.xz = spin(r.xz, -0.42);
+  float arch = length(float2(length(r.xy) - 0.24, r.z)) - 0.125 - w;
+  arch = max(arch, -r.y);
+  arch = min(arch, cone(p, float3(-0.10, 0.36, 0.10), float3(-0.13, 0.80, 0.07), 0.15 + w, 0.127 + w));
+  arch = min(arch, cone(p, float3(0.31, 0.80, -0.16), float3(0.36, 0.20, -0.42), 0.125, 0.11));
+  arch = join(arch, cone(p, float3(-0.04, 0.98, 0.03), float3(-0.13, 1.27, 0.05), 0.055, 0.050), 0.05);
+  arch = join(arch, cone(p, float3(0.09, 1.02, -0.04), float3(0.08, 1.31, -0.03), 0.050, 0.046), 0.05);
+  arch = join(arch, cone(p, float3(0.21, 0.98, -0.10), float3(0.28, 1.24, -0.11), 0.050, 0.046), 0.05);
+  float pale = cone(p, float3(0.02, 0.32, 0.36), float3(0.18, 0.66, 0.24), 0.155 + w, 0.135 + w);
+  pale = join(pale, cone(p, float3(0.18, 0.66, 0.24), float3(0.62, 0.80, 0.02), 0.125, 0.105), 0.06);
+  float cava = cone(p, float3(-0.47, 0.42, 0.0), float3(-0.45, 1.10, -0.04), 0.115, 0.110);
+  cava = max(cava, -max(cone(p, float3(-0.45, 0.9, -0.04), float3(-0.45, 1.3, -0.04), 0.075, 0.075), 0.95 - p.y));
+  cava = max(cava, p.y - 1.10);
+  cava = min(cava, cone(p, float3(-0.36, 0.0, -0.18), float3(-0.40, -0.66, -0.20), 0.115, 0.105));
+  pale = min(pale, cava);
+  float d = min(body, min(arch, pale));
+  return float2(d, d == body ? 0.0 : d == arch ? 1.0 : 2.0);
+}
+
+static float vessels(float2 p) {
+  float d = line(p, float2(0.00, 0.24), float2(0.05, 0.02));
+  d = min(d, line(p, float2(0.05, 0.02), float2(0.15, -0.26)));
+  d = min(d, line(p, float2(0.15, -0.26), float2(0.24, -0.52)));
+  d = min(d, line(p, float2(0.24, -0.52), float2(0.36, -0.76)));
+  d = min(d, line(p, float2(0.05, 0.02), float2(0.27, -0.10)));
+  d = min(d, line(p, float2(0.27, -0.10), float2(0.44, -0.32)));
+  d = min(d, line(p, float2(0.15, -0.26), float2(0.31, -0.42)));
+  d = min(d, line(p, float2(-0.10, 0.22), float2(-0.32, 0.06)));
+  d = min(d, line(p, float2(-0.32, 0.06), float2(-0.40, -0.14)));
+  d = min(d, line(p, float2(-0.32, 0.06), float2(-0.18, -0.18)));
+  d = min(d, line(p, float2(-0.18, -0.18), float2(-0.06, -0.38)));
+  return d;
+}
+
+constant float3 KEY = float3(-0.50, 0.62, 0.605);
+
+static Hit paint_heart(float2 q, constant Look &l) {
+  float yaw = 0.16 + 0.17 * sin(l.time * 0.42), tip = 0.10 + 0.04 * sin(l.time * 0.31 + 1.0);
+  float3 o = float3(0, 0, 5.2), d = normalize(float3(q, -5.2));
+  o.y += 0.17; o.x += 0.03;
+  o.yz = spin(o.yz, tip); d.yz = spin(d.yz, tip);
+  o.xz = spin(o.xz, yaw); d.xz = spin(d.xz, yaw);
+  float s = 3.6; float2 f = float2(1, 0); bool hit = false; float near = 1.0;
+  for (int i = 0; i < 80; i++) {
+    f = heart(o + d * s, l.beat);
+    near = min(near, f.x);
+    if (f.x < 0.0025) { hit = true; break; }
+    s += f.x * 0.85;
+    if (s > 7.0) break;
+  }
+  if (!hit) return { 0.0, near < 0.05 ? -2 : -1 };
+  float3 p = o + d * s; float2 e = float2(0.004, -0.004);
+  float3 n = normalize(e.xyy * heart(p + e.xyy, l.beat).x + e.yyx * heart(p + e.yyx, l.beat).x + e.yxy * heart(p + e.yxy, l.beat).x + e.xxx * heart(p + e.xxx, l.beat).x);
+  float3 key = KEY;
+  key.yz = spin(key.yz, tip); key.xz = spin(key.xz, yaw);
+  float lit = saturate(dot(n, key)), face = saturate(-dot(n, d));
+  float shine = pow(saturate(dot(reflect(d, n), key)), 22.0);
+  float shade = saturate(heart(p + n * 0.13, l.beat).x / 0.13);
+  float rim = pow(1.0 - face, 3.0);
+  if (f.y == 2.0) return { saturate((0.10 + 0.62 * lit + 0.5 * shine + 0.35 * rim) * mix(0.35, 1.0, shade)), BONE };
+  float tone = (0.17 + 0.55 * pow(lit, 1.1) + 0.30 * rim) * mix(0.40, 1.0, shade) + 0.85 * shine;
+  if (f.y == 1.0) return { saturate(tone * 1.12 + 0.05), FLESH };
+  if (n.z > 0.05) {
+    float v = vessels(p.xy);
+    if (v < 0.017) return { 1.0, FLESH };
+    if (v < 0.046) tone *= 0.30;
+  }
+  tone += 0.05 * sin(p.y * 34.0 + p.x * 21.0) * lit;
+  return { saturate(tone), FLESH };
+}
+
+static float path(constant Vein &v, float x, float seed, thread float &slope) {
+  float start = 0.06, span = v.reach * (1.0 - start);
+  float k = saturate((x / v.reach - start) / (1.0 - start));
+  float sway = 6.8 * k * (1.0 - k), turn = x * 0.115 + seed * 6.28;
+  slope = (v.to - v.from) * 6.0 * k * (1.0 - k) / span + sway * 0.115 * cos(turn);
+  return mix(v.from, v.to, k * k * (3.0 - 2.0 * k)) + sway * sin(turn);
+}
+
+static float2 branch(constant Vein &v, float2 p) {
+  float r = 2.5, left = v.reach - r, low = v.from - r;
+  if (p.x <= left) return float2(abs(p.y - v.from), p.x);
+  if (p.y >= low) return float2(abs(length(p - float2(left, low)) - r), left + r);
+  return float2(p.y < v.to ? 9.0 : abs(p.x - v.reach), v.reach + v.from - p.y);
+}
+
+static float recoil(float t) { return t <= 0.0 ? 0.0 : 1.0 - exp(-5.0 * t) * cos(10.0 * t); }
+
+static float drop(float2 p, float2 from, float2 speed, float t, float size) {
+  float2 at = from + speed * t + float2(0.0, 34.0 * t * t);
+  float fast = abs(speed.y + 68.0 * t);
+  return length((p - at) / float2(1.0, 1.0 + min(fast * 0.016, 1.1))) - size;
+}
+
+static float sag(float far, float open) { float k = saturate(1.0 - far / 13.0); return 3.4 * open * k * k; }
+
+static Hit bleed(float2 p, constant Vein &v, float seed, float since, float middle, float2 left, float2 right, bool twig, bool whole) {
+  float2 here = 0.5 * (left + right), tall = twig ? float2(2.6, 3.6) : float2(5.0, 9.0);
+  if (since > 0.0 && since < 0.34) {
+    float2 a = here + float2(tall.x, -tall.y), b = here + float2(-tall.x, tall.y);
+    float head = saturate(since / 0.09), tail = saturate((since - 0.14) / 0.18);
+    if (line(p, mix(a, b, tail), mix(a, b, head)) < 0.62) return { 1.0, BONE };
+  }
+  if (since < 0.1 || p.y < here.y - 16.0 || abs(p.x - here.x) > 34.0) return { 0.0, -1 };
+  float close = 9.0;
+  int many = !whole ? 4 : twig ? 6 : 14;
+  for (int j = 0; j < many; j++) {
+    float k = float(j) + seed * 40.0, t = since - 0.12 - float(j) * 0.10 - 0.08 * hash(k);
+    if (t < 0.0 || t > 2.4) continue;
+    bool other = j % 3 == 2;
+    float2 speed = float2((other ? 1.0 : -1.0) * mix(3.0, 17.0, hash(k + 1.0)), -mix(5.0, 27.0, hash(k + 2.0)));
+    if (twig || !whole) speed *= 0.45;
+    float d = drop(p, other ? left : right, speed, t, twig ? 0.85 : mix(0.95, 1.5, hash(k + 3.0)));
+    if (d < 0.0) return { 1.0, j % 2 == 0 ? FLESH : RED };
+    close = min(close, d);
+  }
+  float s = since - 1.3;
+  if (s <= 0.0) return { 0.0, close < 0.7 ? -3 : -1 };
+  float every = (whole ? 1.5 : 3.2) + 1.3 * hash(seed + 5.0), hang = 0.55, size = twig ? 0.95 : 1.3;
+  for (int j = 0; j < 2; j++) {
+    if (j == 1 && (!whole || since > 6.0)) break;
+    float2 from = (j == 0 ? right : left) + float2(j == 0 ? -0.2 : 0.2, 0.7);
+    float u = fract(s / every + float(j) * 0.45) * every;
+    float d = u < hang ? length(p - from - float2(0.0, u / hang)) - size * u / hang : drop(p, from + float2(0.0, 1.0), float2(0.0), u - hang, size);
+    if (d < 0.0) return { 1.0, RED };
+    close = min(close, d);
+  }
+  return { 0.0, close < 0.7 ? -3 : -1 };
+}
+
+static Hit paint_veins(float2 p, constant Look &l, constant Vein *all) {
+  Hit best = { 0.0, -1 };
+  float order = -1.0;
+  for (int i = 0; i < int(l.count); i++) {
+    constant Vein &v = all[i];
+    bool twig = v.joins > 0.0, red = v.cut > 0.7, whole = v.cut > 0.95, nick = v.cut > 0.0 && !red;
+    if (p.x > v.reach + (twig ? 1.0 : 0.0)) continue;
+    float seed = hash(float(i) + 2.0), busy = max(v.out, v.back), off, along, wide, slope = 0.0, far = 99.0;
+    float since = v.age - 0.2 * seed, open = whole ? recoil(since - 0.1) : 0.0;
+    float middle = twig ? v.reach * 0.5 : v.reach * mix(0.55, 0.68, hash(seed + 1.0)), half_gap = open * (twig ? 2.2 : 5.4);
+    if (whole || nick) {
+      float2 a = float2(middle - half_gap, v.from), b = float2(middle + half_gap, v.from);
+      if (!twig) {
+        a.y = path(v, a.x, seed, slope) + sag(0.0, open);
+        b.y = path(v, b.x, seed, slope) + sag(0.0, open) * 0.6;
+      }
+      Hit blood = bleed(p, v, seed, since, middle, a, b, twig, whole);
+      if (blood.kind >= 0) { best = blood; order = 30.0; continue; }
+      if (blood.kind == -3) { if (order < 29.0) { best = blood; order = 29.0; } continue; }
+      if (whole && !twig && order < 8.0) {
+        float2 c = (p - 0.5 * (a + b)) / float2(half_gap + 3.0, 5.0 * open + 0.01);
+        if (dot(c, c) < 1.0) { best = { 0.0, -3 }; order = 8.0; }
+      }
+      far = abs(p.x - middle) - half_gap;
+    }
+    if (twig) {
+      float2 b = branch(v, p);
+      off = b.x; along = b.y; wide = red ? 0.62 : 0.52;
+    } else {
+      float u = p.x / v.reach, y = path(v, p.x, seed, slope);
+      if (whole) y += sag(max(far, 0.0), open) * (p.x < middle ? 1.0 : 0.6);
+      off = abs(p.y - y) / sqrt(1.0 + slope * slope); along = p.x;
+      float push = exp(-pow((fract(l.beat - 0.05) * 1.5 - (1.0 - u)) / 0.10, 2.0));
+      wide = (v.chosen > 0.0 ? 0.98 : red ? 0.74 : 0.54) + 0.28 * smoothstep(0.55, 1.0, u) + 0.26 * push * step(0.01, busy);
+    }
+    float mine = v.chosen * 2.0 + busy + (whole && !twig ? 12.0 : red ? (twig ? -0.5 : 3.0) : 0.0);
+    bool wound = (whole && open > 0.0 && far < 1.8) || (nick && far < 1.5);
+    if (wound) wide += twig ? 0.35 : 0.62;
+    if (off > wide || mine < order) continue;
+    if (whole && open > 0.0 && far < 0.0 && (!twig || along <= v.reach)) continue;
+    order = mine;
+    if (wound) { best = { 1.0, FLESH }; continue; }
+    if (red) { best = { 1.0, RED }; continue; }
+    if (busy <= 0.0) { best = { 1.0, QUIET }; continue; }
+    best = { 1.0, v.chosen > 0.0 ? RED : DRIED };
+    float gap = mix(30.0, 10.0, v.out), other = mix(34.0, 13.0, v.back);
+    if (v.out > 0.0 && fract(along / gap + v.went + seed) * gap < 3.4) best = { v.chosen > 0.0 ? 1.0 : 0.8, FLESH };
+    if (v.back > 0.0 && fract(along / other - v.came + hash(float(i) + 9.0)) * other < 2.2) best = { 1.0, BONE };
+    if (v.born >= 0.0 && abs(along - v.born * v.reach) < 5.0) best = { 1.0, FLESH };
+  }
+  return best;
+}
+
+static float2 valve(float3 p, constant Look &l) {
+  float r = length(p.xy), a = atan2(p.y, p.x);
+  float ring = length(float2(r - 0.86, p.z * 0.85)) - 0.115 - 0.012 * sin(a * 18.0);
+  float third = 2.0943951;
+  float m = (fract(a / third + 0.25) - 0.5) * third;
+  float swing = l.open * 1.18 + 0.05 * sin(l.time * 2.0 + a) * (0.3 + l.open);
+  float2 base = float2(0.79, 0.0), way = float2(-cos(swing), sin(swing));
+  float reach = mix(0.79, 0.62, l.open);
+  float narrow = mix(1.0, sqrt(saturate(cos(m * 1.42))), l.open);
+  float2 c = float2(r, p.z) - base;
+  float along = clamp(dot(c, way), 0.0, reach * narrow);
+  float belly = 0.10 + 0.13 * cos(m * 1.5);
+  float2 bend = way * along + float2(-way.y, way.x) * (-belly * sin(along / 0.79 * 3.14159)) * (1.0 - 0.6 * l.open);
+  float leaf = length(c - bend) - 0.030;
+  float seam = abs(abs(m) - third * 0.5) * r;
+  leaf = max(leaf, 0.022 + 0.01 * l.open - seam);
+  leaf *= 0.62;
+  float d = min(ring, leaf);
+  return float2(d, d == ring ? 0.0 : 1.0);
+}
+
+static Hit paint_valve(float2 q, constant Look &l) {
+  float yaw = -0.40 + 0.20 * sin(l.time * 0.4), tip = -0.36 + 0.07 * sin(l.time * 0.33);
+  float3 o = float3(0, 0, 4.6), d = normalize(float3(q * 1.10, -4.6));
+  o.yz = spin(o.yz, tip); d.yz = spin(d.yz, tip);
+  o.xz = spin(o.xz, yaw); d.xz = spin(d.xz, yaw);
+  float s = 3.0; float2 f = 1.0; bool hit = false;
+  for (int i = 0; i < 90; i++) { f = valve(o + d * s, l); if (f.x < 0.0025) { hit = true; break; } s += f.x * 0.8; if (s > 6.4) break; }
+  if (!hit) s = 99.0;
+  Hit out = { 0.0, -1 };
+  float3 key = KEY;
+  key.yz = spin(key.yz, tip); key.xz = spin(key.xz, yaw);
+  if (hit) {
+    float3 p = o + d * s; float2 e = float2(0.004, -0.004);
+    float3 n = normalize(e.xyy * valve(p + e.xyy, l).x + e.yyx * valve(p + e.yyx, l).x + e.yxy * valve(p + e.yxy, l).x + e.xxx * valve(p + e.xxx, l).x);
+    float lit = saturate(dot(n, key)), shine = pow(saturate(dot(reflect(d, n), key)), 20.0), rim = pow(1.0 - abs(dot(n, d)), 3.0);
+    if (f.y == 0.0) out = { saturate(0.14 + 0.62 * lit + 0.6 * shine + 0.25 * rim), BONE };
+    else {
+      float third = 2.0943951, side = abs(abs((fract(atan2(p.y, p.x) / third + 0.25) - 0.5) * third) - third * 0.5) * length(p.xy);
+      out = { saturate(0.13 + 0.50 * lit + 0.7 * shine + 0.3 * rim + 0.45 * smoothstep(0.10, 0.03, side)), l.on > 0.5 ? FLESH : BONE };
+    }
+    if (l.on <= 0.5) out.tone *= 0.7;
+  }
+  if (l.open > 0.05 && l.on > 0.5) {
+    for (int i = 0; i < 9; i++) {
+      float k = float(i), z = fract(l.turn * 0.45 + k / 9.0);
+      float3 at = float3((hash(k) - 0.5) * 0.62 * l.open, (hash(k + 4.0) - 0.5) * 0.62 * l.open, -1.5 + 3.4 * z);
+      float3 face = normalize(float3(sin(l.time * 1.3 + k * 2.0), 0.7, cos(l.time * 1.1 + k)));
+      float3 m = o - at; float g = 1.7;
+      float3 mm = m + face * dot(m, face) * g, dd = d + face * dot(d, face) * g;
+      float a = dot(dd, dd), b = dot(mm, dd), c = dot(mm, mm) - 0.0225 * smoothstep(0.0, 0.12, z) * smoothstep(1.0, 0.86, z);
+      float disc = b * b - a * c;
+      if (disc < 0.0) continue;
+      float t = (-b - sqrt(disc)) / a;
+      if (t < 0.0 || t > s) continue;
+      s = t;
+      float3 n = normalize(mm + dd * t);
+      float3 p = m + d * t; float mid = length(p - face * dot(p, face)) / 0.15;
+      out = { saturate(0.45 + 0.6 * saturate(dot(n, key))) * (mid < 0.42 ? 0.55 : 1.0), FLESH };
+    }
+  }
+  return out;
+}
+
+static float3 thorn(int i, float n) { float k = float(i) + 0.5, f = acos(1.0 - 2.0 * k / n), a = 2.399963 * k; return float3(sin(f) * cos(a), cos(f), sin(f) * sin(a)); }
+
+static float2 germ(float3 p, constant Look &l) {
+  float3 g = p;
+  g.xz = spin(g.xz, l.turn);
+  float r = length(g);
+  float d = r - 0.50 - 0.020 * sin(g.x * 13.0) * sin(g.y * 12.0) * sin(g.z * 14.0) - 0.012 * (1.0 - l.on) * sin(l.time * 4.0);
+  float kind = 0.0;
+  if (r > 1.0) { d = r - 0.88; kind = 1.0; } else {
+    float best = 9.0;
+    for (int i = 0; i < 24; i++) { float3 t = thorn(i, 24.0); best = min(best, cone(g, t * 0.46, t * 0.74, 0.055, 0.026)); float knob = egg(g - t * 0.77, float3(0.075)); best = min(best, knob); }
+    if (best < d) { d = best; kind = 1.0; }
+  }
+  float far = mix(1.45, 0.86, l.on);
+  for (int i = 0; i < 7; i++) {
+    float3 t = thorn(i * 3 + 1, 24.0);
+    t.xz = spin(t.xz, -l.turn);
+    if (length(p - t * (far + 0.2)) - 0.40 > d) continue;
+    float3 up = normalize(cross(t, float3(0.3, 0.9, 0.2))), side = cross(t, up);
+    float bob = (1.0 - l.on) * 0.07 * sin(l.time * 1.1 + float(i) * 1.7);
+    float3 at = t * (far + bob);
+    float3 c = float3(dot(p - at, side), dot(p - at, t), dot(p - at, up));
+    c.x = abs(c.x);
+    float y = min(cone(c, float3(0.035, 0.17, 0), float3(0.035, 0.42, 0), 0.036, 0.036), cone(c, float3(0.035, 0.17, 0), float3(0.17, -0.02, 0), 0.036, 0.046));
+    if (y < d) { d = y; kind = 2.0; }
+  }
+  return float2(d, kind);
+}
+
+static Hit paint_germ(float2 q, constant Look &l) {
+  float3 o = float3(0, 0, 6.0), d = normalize(float3(q * 1.28, -6.0));
+  float s = 4.0; float2 f = 1.0; bool hit = false;
+  for (int i = 0; i < 64; i++) { f = germ(o + d * s, l); if (f.x < 0.004) { hit = true; break; } s += f.x * 0.9; if (s > 8.0) break; }
+  if (!hit) return { 0.0, -1 };
+  float3 p = o + d * s; float2 e = float2(0.005, -0.005);
+  float3 n = normalize(e.xyy * germ(p + e.xyy, l).x + e.yyx * germ(p + e.yyx, l).x + e.yxy * germ(p + e.yxy, l).x + e.xxx * germ(p + e.xxx, l).x);
+  float lit = saturate(dot(n, KEY)), shine = pow(saturate(dot(reflect(d, n), KEY)), 20.0), rim = pow(1.0 - saturate(-dot(n, d)), 3.0);
+  if (f.y == 2.0) return { saturate(0.30 + 0.70 * lit + 0.4 * shine), BONE };
+  float tone = 0.16 + 0.55 * lit + 0.6 * shine + 0.25 * rim;
+  if (f.y == 1.0) tone += 0.14;
+  return { saturate(tone * mix(1.0, 0.52, l.on)), FLESH };
+}
+
+static float sheet(float2 p) {
+  float x = clamp(p.x, -1.42, 0.92), curl = smoothstep(-0.95, -1.42, x);
+  float y = -0.30 + 0.035 * sin(x * 2.6 + 0.6) + 0.34 * curl * curl;
+  return length(p - float2(x, y)) * 0.75;
+}
+
+static float2 strip(float3 p) {
+  float d = max(sheet(p.xy) - 0.012, abs(p.z) - 0.60), kind = 0.0;
+  float3 c = p - float3(0.92, -0.02, 0.0);
+  float r = length(c.xy), roll = max(max(r - 0.29, abs(c.z) - 0.60), 0.085 - r);
+  if (roll < d) { d = roll; kind = 1.0; }
+  float rod = max(r - 0.055, abs(c.z) - 0.74);
+  if (rod < d) { d = rod; kind = 2.0; }
+  return float2(d, kind);
+}
+
+static float trace(float x, constant Look &l, constant Vein *all, thread float &hot) {
+  float y = 0.0; hot = 0.0;
+  for (int i = 0; i < int(l.count); i++) {
+    float c = 0.52 - (float(i) + l.turn) * 0.23, k = (x - c) / 0.075;
+    if (abs(k) > 1.2) continue;
+    float h = all[i].to;
+    float v = k < -0.45 ? -0.20 * (1.0 - abs(k + 0.72) / 0.48) : k < 0.0 ? mix(-0.10, 1.0, (k + 0.45) / 0.45) : k < 0.42 ? mix(1.0, -0.40, k / 0.42) : mix(-0.40, 0.0, saturate((k - 0.42) / 0.3));
+    y = v * h;
+    hot = all[i].chosen > 0.5 ? 1.0 : all[i].cut > 0.5 ? 0.5 : 0.1;
+  }
+  return y;
+}
+
+static Hit paint_strip(float2 q, constant Look &l, constant Vein *all) {
+  float yaw = 0.20 + 0.05 * sin(l.time * 0.4), tip = 1.02 + 0.03 * sin(l.time * 0.3);
+  float3 o = float3(0, 0, 5.4), d = normalize(float3(q * 1.28, -5.4));
+  o.yz = spin(o.yz, -tip); d.yz = spin(d.yz, -tip);
+  o.xz = spin(o.xz, yaw); d.xz = spin(d.xz, yaw);
+  o += float3(-0.16, -0.24, 0.0);
+  float s = 3.4; float2 f = 1.0; bool hit = false;
+  for (int i = 0; i < 90; i++) { f = strip(o + d * s); if (f.x < 0.002) { hit = true; break; } s += f.x * 0.9; if (s > 7.6) break; }
+  if (!hit) return { 0.0, -1 };
+  float3 p = o + d * s; float2 e = float2(0.002, -0.002);
+  float3 n = normalize(e.xyy * strip(p + e.xyy).x + e.yyx * strip(p + e.yyx).x + e.yxy * strip(p + e.yxy).x + e.xxx * strip(p + e.xxx).x);
+  float lit = saturate(dot(n, normalize(float3(-0.45, 0.80, 0.40))));
+  if (f.y == 2.0) return { 0.35 + 0.5 * lit, BONE };
+  if (f.y == 1.0) {
+    float r = length(p.xy - float2(0.92, -0.02));
+    return { abs(p.z) > 0.59 ? (fract(r * 17.0) < 0.5 ? 0.75 : 0.12) : 0.10 + 0.72 * lit, BONE };
+  }
+  if (abs(n.y) < 0.4 || abs(p.z) > 0.575) return { 0.9, BONE };
+  float hot, more, y = trace(p.x, l, all, hot), next = trace(p.x + 0.006, l, all, more);
+  float slope = (next - y) / 0.006 * 0.62, off = abs(-p.z - y * 0.62 + 0.14) / sqrt(1.0 + slope * slope);
+  if (off < 0.024) return { 1.0, hot > 0.7 ? BONE : hot > 0.2 ? RED : DRIED };
+  if (off < 0.060) return { 0.0, -3 };
+  float2 grid = abs(fract(float2(p.x, p.z) * 5.0) - 0.5);
+  return { 0.05 + 0.10 * lit + (max(grid.x, grid.y) > 0.465 ? 0.22 : 0.0), BONE };
+}
+
+static float bulb(float y) { float t = saturate(abs(y) / 0.88); return 0.050 + 0.50 * pow(saturate(sin(3.14159 * pow(t, 0.80) * 0.86)), 0.72); }
+
+static float2 glass(float3 p, constant Look &l) {
+  float r = length(p.xz), kind = 0.0;
+  float d = max(max(abs(abs(p.y) - 0.94) - 0.055, r - 0.64), 0.0) + min(max(abs(abs(p.y) - 0.94) - 0.055, r - 0.64), 0.0);
+  for (int i = 0; i < 3; i++) { float a = 2.0943951 * float(i) + 0.5; d = min(d, max(length(p.xz - 0.56 * float2(cos(a), sin(a))) - 0.032, abs(p.y) - 0.94)); }
+  float wall = r - bulb(p.y) + 0.035, wave = 0.010 * sin(p.x * 9.0 + l.time * 2.2) + 0.010 * sin(p.z * 8.0 - l.time * 1.7);
+  float high = mix(0.01, 0.80, l.open) - 0.10 * smoothstep(0.30, 0.0, r) * step(0.02, l.open) + wave;
+  float low = mix(-0.92, -0.18, l.on) + 0.12 * smoothstep(0.32, 0.0, r) + wave;
+  float top = max(max(wall, p.y - high), 0.03 - p.y), base = max(max(wall, p.y - low), -0.88 - p.y);
+  float run = max(max(r - 0.028 - 0.012 * sin(p.y * 16.0 + l.time * 9.0), p.y - 0.10), low - p.y);
+  float blood = min(min(top, base), l.open > 0.01 || l.on > 0.01 ? run : 9.0) * 0.55;
+  if (blood < d) { d = blood; kind = 1.0; }
+  return float2(d, kind);
+}
+
+static Hit paint_glass(float2 q, constant Look &l) {
+  float yaw = l.time * 0.35, tip = -0.20 + 0.05 * sin(l.time * 0.4);
+  float3 o = float3(0, 0, 5.4), d = normalize(float3(q * 1.16, -5.4)), key = KEY;
+  o.yz = spin(o.yz, tip); d.yz = spin(d.yz, tip); key.yz = spin(key.yz, tip);
+  o.xz = spin(o.xz, yaw); d.xz = spin(d.xz, yaw); key.xz = spin(key.xz, yaw);
+  float s = 4.2; float2 f = 1.0; bool hit = false;
+  for (int i = 0; i < 100; i++) { f = glass(o + d * s, l); if (f.x < 0.0025) { hit = true; break; } s += f.x * 0.9; if (s > 6.8) break; }
+  if (!hit) s = 99.0;
+  Hit out = { 0.0, -1 };
+  if (hit) {
+    float3 p = o + d * s; float2 e = float2(0.004, -0.004);
+    float3 n = normalize(e.xyy * glass(p + e.xyy, l).x + e.yyx * glass(p + e.yyx, l).x + e.yxy * glass(p + e.yxy, l).x + e.xxx * glass(p + e.xxx, l).x);
+    float lit = saturate(dot(n, key)), shine = pow(saturate(dot(reflect(d, n), key)), 22.0), rim = pow(1.0 - saturate(-dot(n, d)), 3.0);
+    if (f.y == 0.0) out = { saturate(0.16 + 0.70 * lit + 0.5 * shine), BONE };
+    else out = { saturate(0.24 + 0.55 * lit + 0.6 * shine + 0.30 * rim + 0.25 * smoothstep(0.6, 0.95, n.y)), FLESH };
+  }
+  float t = 4.2; bool met = false;
+  for (int i = 0; i < 90; i++) { float3 p = o + d * t; float g = max(length(p.xz) - bulb(p.y), abs(p.y) - 0.88) * 0.55; if (g < 0.003) { met = true; break; } t += g; if (t > 6.8) break; }
+  if (met && t < s) {
+    float3 p = o + d * t; float slope = (bulb(p.y + 0.004) - bulb(p.y - 0.004)) / 0.008;
+    float3 n = normalize(float3(p.x, -slope * length(p.xz), p.z));
+    float rim = pow(1.0 - saturate(abs(dot(n, d))), 2.2), shine = pow(saturate(dot(reflect(d, n), key)), 26.0);
+    float w = saturate(1.25 * rim + 0.9 * shine);
+    if (w > 0.42 || (out.kind < 0 && w > 0.10)) out = { w, BONE };
+  }
+  return out;
+}
+
+kernel void paint(constant Look &l [[buffer(0)]], constant Vein *all [[buffer(1)]], device uchar2 *out [[buffer(2)]], uint2 at [[thread_position_in_grid]]) {
+  float tone = 0.0; int votes[5] = { 0, 0, 0, 0, 0 };
+  const int n = 2;
+  for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+    float2 p = float2(at) + (float2(i, j) + 0.5) / float(n);
+    float2 q = float2(p.x - l.x, l.y - p.y) / l.size;
+    Hit h = { 0.0, -1 };
+    if (l.scene < 0.5) {
+      if (abs(q.x) < 1.05 && abs(q.y) < 1.4) h = paint_heart(q, l);
+      if (h.kind == -1) h = paint_veins(p, l, all);
+    } else if (l.scene < 1.5) h = paint_valve(q, l);
+    else if (l.scene < 2.5) h = paint_germ(q, l);
+    else if (l.scene < 3.5) h = paint_strip(q, l, all);
+    else h = paint_glass(q, l);
+    if (h.kind < 0) continue;
+    tone += h.tone;
+    votes[h.kind] += h.tone > 0.0 ? 1 : 0;
+  }
+  int kind = 0;
+  for (int k = 1; k < 5; k++) if (votes[k] > votes[kind]) kind = k;
+  if (votes[RED] * 2 >= n * n) kind = RED;
+  int seen = votes[0] + votes[1] + votes[2] + votes[3] + votes[4];
+  float mean = tone / float(n * n);
+  if (l.scene < 0.5 && (kind == RED || kind == DRIED || kind == QUIET) && seen * 2 >= n * n) mean = 1.0;
+  out[at.y * uint(l.w) + at.x] = uchar2(uchar(saturate(mean * l.light) * 255.0), uchar(kind));
+}
+"#

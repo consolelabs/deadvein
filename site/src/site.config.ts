@@ -6,7 +6,7 @@ export const site = {
   tarball: "deadvein-macos-arm64.tar.gz",
 }
 
-export const mailing = false
+export const mailing = true
 
 export const repo = `https://github.com/${site.owner}/deadvein`
 export const home = `https://${site.domain}/`

@@ -1,0 +1,56 @@
+# Releasing deadvein
+
+`packaging/prepare.mjs` builds the binary and writes every package file. It publishes nothing. Names and links come from `site/src/site.config.ts`, the version from `src/main.blood`.
+
+## Once
+
+1. Sign in with `gh auth login`.
+2. Clone the Homebrew tap next to this folder:
+
+   ```sh
+   gh repo clone consolelabs/homebrew-tap ../homebrew-tap
+   ```
+
+3. Make `consolelabs/deadvein` public before the first release. While it's private, no install method works for other people.
+
+## Every release
+
+Replace `VERSION`. Keep this order: steps 4 to 6 need the GitHub release from step 3.
+
+1. Set the version in `src/main.blood` and `package.blood`, run `./build.sh test`, then prepare:
+
+   ```sh
+   ./packaging/prepare.mjs
+   ```
+
+2. Commit, including the new `flake.nix` and `site/public/install.sh`, and tag:
+
+   ```sh
+   git add -A && git commit -m "chore(release): VERSION" && git tag vVERSION
+   git push origin main vVERSION
+   ```
+
+3. Publish the release. This turns on `tarball`, `nix` and `mise`:
+
+   ```sh
+   gh release create vVERSION .build/release/deadvein-macos-arm64.tar.gz .build/release/deadvein-macos-arm64.tar.gz.sha256 --generate-notes
+   ```
+
+   Upload the files from this run. A new run makes a different checksum, so don't prepare again after the commit.
+
+4. Homebrew, as a pull request on the tap:
+
+   ```sh
+   cd ../homebrew-tap && git switch main && git pull && git switch -c deadvein-VERSION
+   cp ../deadvein/.build/release/homebrew-tap/Formula/deadvein.rb Formula/
+   git add Formula/deadvein.rb && git commit -m "chore(release): vVERSION deadvein formula"
+   git push -u origin deadvein-VERSION && gh pr create --fill
+   ```
+
+5. The website, if anything in `site/` changed: `pnpm run deploy` in `site/`. `install.sh` always takes the newest release, so a new version alone needs no deploy.
+
+6. MacPorts: copy `.build/release/macports/net/deadvein` into a fork of `macports/macports-ports`, put your GitHub name in `maintainers`, run `port lint --nitpick deadvein`, and open a pull request. `port install` works only after they merge it.
+
+## New releases take a day in mise
+
+mise skips versions younger than 24 hours. To install one sooner, add `--minimum-release-age 0s`.

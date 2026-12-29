@@ -13,7 +13,7 @@ pnpm dev
 
 `pnpm run deploy` builds the site and publishes it to https://deadvein.console.so. It is a static Cloudflare Worker called `deadvein` on the Console Labs account, set up in `wrangler.jsonc`. It needs Node 22 and a Cloudflare login (`pnpm dlx wrangler@4.172.1 login`).
 
-The mail field at the end posts to the Console Labs mail list. The list drops mail from a site it doesn't know, so add the domain there before you publish.
+The mail field at the end posts to the Console Labs mail list. The list drops mail from a site it doesn't know, so the field stays hidden while `mailing` in `src/site.config.ts` is `false`. Turn it on once the list knows the domain.
 
 ## Where things are
 

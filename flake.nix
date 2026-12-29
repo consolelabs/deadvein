@@ -16,7 +16,7 @@
 
         src = pkgs.fetchurl {
           url = "https://github.com/consolelabs/deadvein/releases/download/v0.1.0/deadvein-macos-arm64.tar.gz";
-          hash = "sha256-2DGq0a7/TBL4U6EhPpFJBeQPAZoCONjRZbCkn0LGoZg=";
+          hash = "sha256-o4vGarFZknteiDzwLJUCHz8XxkWXTeOCEI4HmKTc80I=";
         };
         sourceRoot = ".";
 

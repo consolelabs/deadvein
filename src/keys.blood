@@ -1,7 +1,7 @@
 namespace deadvein.keys
 
 @derive(Copy, Eq)
-pub enum Act { None, Wait, Down, Up, First, Last, HalfDown, HalfUp, PageDown, PageUp, RollDown, RollUp, High, Middle, Low, NextApp, PastApp, Into, Out, Flip, Open, Shut, OpenAll, ShutAll, Centre, ToTop, ToEnd, NextPage, PastPage, ByApp, BySite, ByCountry, Busy, Sent, Received, Name, Enter, Escape, Deny, Allow, Remove, Undo, Redo, Find, Next, Past, Command, Pause, Ask, Profile, Info, Help, New, Edit, Update, Often, Catch, Redraw, Quit, Leave }
+pub enum Act { None, Wait, Down, Up, First, Last, HalfDown, HalfUp, PageDown, PageUp, RollDown, RollUp, High, Middle, Low, NextApp, PastApp, Into, Out, Flip, Open, Shut, OpenAll, ShutAll, Centre, ToTop, ToEnd, NextPage, PastPage, ByApp, BySite, ByCountry, Busy, Sent, Received, Name, Enter, Escape, Deny, Allow, Remove, Undo, Redo, Find, Next, Past, Command, Pause, Ask, Profile, Info, Help, New, Edit, Update, Often, Catch, Redraw, Upgrade, Quit, Leave }
 
 @derive(Copy)
 pub struct Press { act: Act, count: u64 }
@@ -49,6 +49,7 @@ fn plain(c: u8) -> Act {
         'r' => .Update,
         't' => .Often,
         'c' => .Catch,
+        'U' => .Upgrade,
         'q' => .Quit,
         _ => .None,
     }
@@ -167,10 +168,10 @@ e|open the rules file"
 
 pub const LOOK: str = "/|find
 n N|next, previous match
-s|sort
-g|group
+s g|sort, group
 zR zM|open all, close all
 i|show or hide info
 :|type a command
+U|update deadvein
 ?|this page
 q|quit"

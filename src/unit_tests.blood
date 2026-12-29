@@ -811,3 +811,40 @@ test "a capture is cut at whole blocks" {
     b.push_u32_le(0)
     assert deadvein.grab.whole(b).is_none()
 }
+
+test "an update command fits how it was installed" {
+    let h = "/Users/a"
+    let site = "curl -fsSL https://deadvein.console.so/install.sh | sh"
+    assert deadvein.update.command_for(h, "/opt/homebrew/Cellar/deadvein/0.1.0/bin/deadvein", true) == "brew upgrade deadvein"
+    assert deadvein.update.command_for(h, "/nix/store/abc-deadvein-0.1.0/bin/deadvein", false) == "nix profile upgrade deadvein"
+    assert deadvein.update.command_for(h, "/Users/a/.local/share/mise/installs/github-consolelabs-deadvein/0.1.0/deadvein", true) == "mise upgrade github:consolelabs/deadvein"
+    assert deadvein.update.command_for(h, "/opt/local/bin/deadvein", false) == "sudo port selfupdate && sudo port upgrade deadvein"
+    assert deadvein.update.command_for(h, "/Users/a/.local/bin/deadvein", true) == site && deadvein.update.command_for(h, "", false) == site
+    assert deadvein.update.command_for(h, "/usr/local/bin/deadvein", false).ends_with("| sudo tar xz -C \"/usr/local/bin\"")
+    assert deadvein.update.command_for(h, "/Users/a/my tools/deadvein", true).ends_with("| tar xz -C \"/Users/a/my tools\"")
+}
+
+test "only a whole version number counts as one" {
+    assert deadvein.update.version_in("https://github.com/consolelabs/deadvein/releases/tag/v0.1.2") == "0.1.2"
+    assert deadvein.update.version_in("  url \"https://github.com/consolelabs/deadvein/releases/download/v0.12.3/deadvein-macos-arm64.tar.gz\"\n  sha256 \"aa\"\n") == "0.12.3"
+    assert deadvein.update.version_in("0.1.2\n") == "0.1.2"
+    for bad in ["", "1.2", "1.2.3.4", "1.2.x", "1..2", "+1.2.3", "1.2.3-beta", "v1.2.3", "1.2.3 4", "1234567.0.0", "https://github.com/consolelabs/deadvein/releases", "https://github.com/a/releases/tag/v1.2.3\x1b[31m"] { assert deadvein.update.version_in(bad) == "" }
+    for p in [("0.1.1", "0.1.0"), ("0.2.0", "0.1.9"), ("1.0.0", "0.99.99"), ("0.1.10", "0.1.9")] { assert deadvein.update.is_newer(p.0, p.1) && !deadvein.update.is_newer(p.1, p.0) }
+    assert !deadvein.update.is_newer("0.1.1", "0.1.1") && !deadvein.update.is_newer("", "0.1.0") && !deadvein.update.is_newer("9.9", "0.1.0")
+}
+
+test "deadvein looks for a new version once a day" {
+    let now: i64 = 1800000000
+    assert deadvein.update.is_due(now, 0, 0)
+    assert deadvein.update.is_due(now, now - 86400, now - 86400) && !deadvein.update.is_due(now, now - 86399, now - 86399)
+    assert deadvein.update.is_due(now, 0, now - 3600) && !deadvein.update.is_due(now, 0, now - 3599)
+    assert !deadvein.update.is_due(now, now - 90000, now - 60)
+    assert deadvein.update.is_due(now, now + 90000, now + 90000)
+}
+
+test "an update knows where the new version lands" {
+    let h = "/Users/a"
+    assert deadvein.update.next_path(h, "/opt/homebrew/Cellar/deadvein/0.1.0/bin/deadvein", "0.1.2") == "/opt/homebrew/bin/deadvein"
+    assert deadvein.update.next_path(h, "/Users/a/.local/share/mise/installs/github-consolelabs-deadvein/0.1.0/deadvein", "0.1.2") == "/Users/a/.local/share/mise/installs/github-consolelabs-deadvein/0.1.2/deadvein"
+    assert deadvein.update.next_path(h, "/Users/a/bin/deadvein", "0.1.2") == "/Users/a/bin/deadvein"
+}

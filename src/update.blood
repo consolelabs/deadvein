@@ -1,0 +1,330 @@
+namespace deadvein.update
+
+const RELEASES: str = "https://github.com/consolelabs/deadvein/releases"
+const FORMULA: str = "https://raw.githubusercontent.com/consolelabs/homebrew-tap/HEAD/Formula/deadvein.rb"
+const PACKED: str = "deadvein-macos-arm64.tar.gz"
+const IN_MISE: str = "github:consolelabs/deadvein"
+const HOUR: i64 = 3600
+const SECOND: i64 = 1000000000
+
+@derive(Copy, Eq)
+pub enum From { Download, Brew, Nix, Mise, Port }
+
+pub struct Around { path: str, blood: str, quiet: bool }
+
+pub fn around() -> Around needs { std.sys.Env } { Around { path: std.sys.Env.var("PATH") ?? "", blood: std.sys.Env.var_non_empty("BLOOD") ?? "", quiet: std.sys.Env.var_non_empty("DEADVEIN_NO_UPDATE_CHECK").is_some() } }
+
+pub fn from(own: str) -> From {
+    if own.contains("/Cellar/deadvein/") { return .Brew }
+    if own.starts_with("/nix/store/") { return .Nix }
+    if own.contains("/installs/github-consolelabs-deadvein/") { return .Mise }
+    if own == "/opt/local/bin/deadvein" { return .Port }
+    .Download
+}
+
+fn numbers(v: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in v.split(".") {
+        if part.is_empty() || part.len() > 6 { return [] }
+        for b in std.bytes.of_str(part) { if b < '0' || b > '9' { return [] } }
+        out.push(std.num.parse_u64(part) ?? 0)
+    }
+    if out.len() == 3 { out } else { [] }
+}
+
+pub fn version_in(text: str) -> str {
+    let found = text.trim()
+    for mark in ["/releases/tag/v", "/releases/download/v"] {
+        let part = text.split(mark)
+        if part.len() > 1 {
+            found = part[1].split("/")[0].trim()
+            break
+        }
+    }
+    if numbers(found).len() == 3 { found.clone() } else { "" }
+}
+
+pub fn is_newer(a: str, b: str) -> bool {
+    let x = numbers(a)
+    let y = numbers(b)
+    if x.len() != 3 || y.len() != 3 { return false }
+    for i in 0..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+pub fn own_path() -> str needs { deadvein.mac.Sys, std.sys.Fs } {
+    let raw = deadvein.mac.path_of(deadvein.mac.Sys.getpid().to_u32())
+    if raw.is_empty() { return "" }
+    std.sys.Fs.resolve(raw) catch { std.sys.IoError { .. } => "" }
+}
+
+fn folder(path: str) -> str { deadvein.disk.folder_of(path) }
+
+fn writable(path: str) -> bool needs { deadvein.mac.Sys } { deadvein.mac.Sys.access(std.bytes.of_str("$path\0"), 2) == 0 }
+
+fn is_ours(path: str) -> bool needs { std.sys.Fs } { deadvein.disk.text(path).contains("deadvein shows every connection your Mac makes") }
+
+fn which(a: Around, name: str) -> str needs { std.sys.Fs } {
+    for d in a.path.split(":") { if d.starts_with("/") && deadvein.disk.exists("$d/$name") { return "$d/$name" } }
+    ""
+}
+
+fn places(a: Around, home: str, real: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in a.path.split(":") { out.push(d.clone()) }
+    out.push("$home/.local/bin")
+    if real { for d in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/local/opt/deadvein/bin", "/opt/homebrew/opt/deadvein/bin"] { out.push(d.clone()) } }
+    out
+}
+
+pub fn source_of(path: str) -> str needs { std.sys.Fs } {
+    let dir = folder(path)
+    if deadvein.disk.text("$dir/package.blood").contains("name: \"deadvein\"") && deadvein.disk.exists("$dir/src/main.blood") { dir } else { "" }
+}
+
+fn newest(dir: str) -> i64 needs { std.sys.Fs } {
+    let at = deadvein.disk.changed("$dir/package.blood")
+    let all = std.sys.Fs.list("$dir/src") catch { std.sys.IoError { .. } => return at }
+    for e in all { if e.name.ends_with(".blood") && !e.name.starts_with("unit_tests") { at = std.num.max(at, deadvein.disk.changed("$dir/src/${e.name}")) } }
+    at
+}
+
+fn mise(a: Around, home: str) -> str needs { std.sys.Fs } {
+    let there = which(a, "mise")
+    if !there.is_empty() { return there }
+    if deadvein.disk.exists("$home/.local/bin/mise") { "$home/.local/bin/mise" } else { "" }
+}
+
+fn question(a: Around, s: deadvein.engine.Setup, own: str) -> Vec<str> needs { std.sys.Fs } {
+    let way = from(own)
+    if way == From.Mise {
+        let m = mise(a, s.home)
+        return if m.is_empty() { [] } else { [m, "latest", IN_MISE.clone()] }
+    }
+    let curl = deadvein.lists.curl(s.home, s.real)
+    if !deadvein.disk.exists(curl) { return [] }
+    let words: Vec<str> = [curl, "-fsS", "--proto", "=https", "--connect-timeout", "4", "--max-time", "10"]
+    let rest: Vec<str> = if way == From.Brew { ["--max-filesize", "65536", FORMULA.clone()] } else { ["-o", "/dev/null", "-w", "%{redirect_url}", "$RELEASES/latest"] }
+    for w in rest { words.push(w.clone()) }
+    words
+}
+
+fn answer(home: str, own: str) -> str {
+    let name = match from(own) {
+        .Brew => "newest-brew",
+        .Mise => "newest-mise",
+        _ => "newest",
+    }
+    "${deadvein.disk.cache(home)}/$name"
+}
+
+fn is_quiet(a: Around, s: deadvein.engine.Setup, own: str) -> bool needs { std.sys.Fs } { s.demo || own.is_empty() || a.quiet || !source_of(own).is_empty() }
+
+pub fn is_due(now: i64, answered: i64, asked: i64) -> bool {
+    let fresh = answered <= now && now - answered < 24 * HOUR
+    let waiting = asked <= now && now - asked < HOUR
+    !fresh && !waiting
+}
+
+pub fn look(a: Around, s: deadvein.engine.Setup, now: i64) -> str needs { deadvein.mac.Sys, std.sys.Fs, std.sys.Process } {
+    let own = own_path()
+    if is_quiet(a, s, own) { return "" }
+    let to = answer(s.home, own)
+    if is_due(now, deadvein.disk.changed(to) / SECOND, deadvein.disk.changed("$to.asked") / SECOND) {
+        let words = question(a, s, own)
+        if words.len() > 0 && deadvein.disk.write("$to.asked", "") {
+            let got = deadvein.tool.run(words, 12)
+            if got.code == 0 { let _ = deadvein.disk.write(to, got.out) }
+        }
+    }
+    news(a, s)
+}
+
+pub fn news(a: Around, s: deadvein.engine.Setup) -> str needs { deadvein.mac.Sys, std.sys.Fs } {
+    let own = own_path()
+    if is_quiet(a, s, own) { return "" }
+    let v = version_in(deadvein.disk.text(answer(s.home, own)))
+    if is_newer(v, deadvein.VERSION) { v } else { "" }
+}
+
+fn post(desk: std.sync.Mutex<deadvein.engine.Desk>, v: str) { desk.with { mut d => d.newer = v.clone() } }
+
+pub fn watch(a: Around, s: deadvein.engine.Setup, desk: std.sync.Mutex<deadvein.engine.Desk>, stop: std.sync.Atomic<u64>) needs { deadvein.mac.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if s.demo { return }
+    post(desk, news(a, s))
+    while stop.load(.Relaxed) == 0 {
+        post(desk, look(a, s, deadvein.disk.now()))
+        for _ in 0u64..240u64 {
+            if stop.load(.Relaxed) != 0 { return }
+            let _ = deadvein.mac.Sys.usleep(250000)
+        }
+    }
+}
+
+pub fn command_for(home: str, own: str, open: bool) -> str {
+    let site = "curl -fsSL https://deadvein.console.so/install.sh | sh"
+    if own.is_empty() || own == "$home/.local/bin/deadvein" { return site }
+    match from(own) {
+        .Brew => return "brew upgrade deadvein",
+        .Nix => return "nix profile upgrade deadvein",
+        .Mise => return "mise upgrade github:consolelabs/deadvein",
+        .Port => return "sudo port selfupdate && sudo port upgrade deadvein",
+        .Download => (),
+    }
+    "curl -fsSL $RELEASES/latest/download/$PACKED | ${if open { "" } else { "sudo " }}tar xz -C \"${folder(own)}\""
+}
+
+fn stuck(t: deadvein.plain.Tone, why: str, by_hand: str) -> u8 needs { std.sys.Stdio } {
+    deadvein.kit.complain(why)
+    deadvein.kit.say("${t.gray("the version you have still works.${if by_hand.is_empty() { "" } else { " to update it yourself, run this:" }}")}\n")
+    if !by_hand.is_empty() { deadvein.kit.say("$by_hand\n") }
+    1
+}
+
+fn version_at(path: str) -> str needs { std.sys.Process } {
+    let got = deadvein.tool.run([path.clone(), "--version"], 10)
+    let said = got.out.trim()
+    if got.code != 0 || !said.starts_with("deadvein ") { return "" }
+    version_in(said[9..said.len()])
+}
+
+fn put(s: deadvein.engine.Setup, own: str, newest: str, tmp: str) -> str needs { deadvein.mac.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let curl = deadvein.lists.curl(s.home, s.real)
+    for name in [PACKED.clone(), "$PACKED.sha256"] {
+        if deadvein.tool.run([curl.clone(), "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "300", "-o", "$tmp/$name", "$RELEASES/download/v$newest/$name"], 310).code != 0 { return "couldn't download version $newest." }
+    }
+    if deadvein.tool.run_in(["/usr/bin/shasum", "-a", "256", "-c", "$PACKED.sha256"], tmp, 30).code != 0 { return "the download doesn't match its checksum." }
+    if deadvein.tool.run_in(["/usr/bin/tar", "xzf", PACKED.clone(), "deadvein"], tmp, 30).code != 0 { return "couldn't unpack the download." }
+    let made = "$tmp/deadvein"
+    if version_at(made) != newest { return "the new version doesn't start on this Mac." }
+    let words: Vec<str> = ["/usr/bin/install", "-S", "-m", "755", made, own.clone()]
+    let failed = "couldn't replace ${deadvein.disk.short(s.home, own)}."
+    if writable(folder(own)) { return if deadvein.tool.run(words, 30).code != 0 { failed } else { "" } }
+    deadvein.kit.say("replacing ${deadvein.disk.short(s.home, own)} needs your Mac password.\n")
+    let all: Vec<str> = [deadvein.gate.tools(s.home, s.real).sudo.clone(), "-p", "password: "]
+    for w in words { all.push(w.clone()) }
+    if deadvein.tool.attach(all) != 0 { failed } else { "" }
+}
+
+fn download(s: deadvein.engine.Setup, own: str, newest: str) -> str needs { deadvein.mac.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let made = deadvein.tool.run(["/usr/bin/mktemp", "-d", "-t", "deadvein"], 5)
+    let tmp = std.sys.Fs.resolve(made.out.trim()) catch { std.sys.IoError { .. } => "" }
+    if made.code != 0 || !tmp.starts_with("/") { return "couldn't make a temporary folder." }
+    let why = put(s, own, newest, tmp)
+    for name in [PACKED.clone(), "$PACKED.sha256", "deadvein"] { deadvein.disk.remove("$tmp/$name") }
+    deadvein.disk.remove(tmp)
+    why
+}
+
+fn managed(a: Around, s: deadvein.engine.Setup, own: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let sudo = deadvein.gate.tools(s.home, s.real).sudo.clone()
+    match from(own) {
+        .Brew => {
+            let brew = "${own.split("/Cellar/deadvein/")[0]}/bin/brew"
+            if !deadvein.disk.exists(brew) { return "can't find Homebrew at ${deadvein.disk.short(s.home, brew)}." }
+            let _ = deadvein.tool.attach([brew.clone(), "update"])
+            if deadvein.tool.attach(["/usr/bin/env", "HOMEBREW_NO_ENV_HINTS=1", "HOMEBREW_NO_AUTO_UPDATE=1", brew, "upgrade", "deadvein"]) != 0 { return "Homebrew couldn't update it." }
+        }
+        .Mise => if deadvein.tool.attach([mise(a, s.home), "upgrade", IN_MISE.clone()]) != 0 { return "mise couldn't update it." },
+        .Port => {
+            let port = "/opt/local/bin/port"
+            if deadvein.tool.attach([sudo.clone(), port.clone(), "selfupdate"]) != 0 || deadvein.tool.attach([sudo, port, "upgrade", "deadvein"]) != 0 { return "MacPorts couldn't update it." }
+        }
+        _ => {
+            let there = which(a, "nix")
+            if deadvein.tool.attach([if there.is_empty() { "/nix/var/nix/profiles/default/bin/nix" } else { there }, "profile", "upgrade", "deadvein"]) != 0 { return "Nix couldn't update it." }
+        }
+    }
+    ""
+}
+
+pub fn next_path(home: str, own: str, newest: str) -> str {
+    match from(own) {
+        .Brew => "${own.split("/Cellar/deadvein/")[0]}/bin/deadvein",
+        .Nix => "$home/.nix-profile/bin/deadvein",
+        .Mise => {
+            let part = own.split("/installs/github-consolelabs-deadvein/")
+            "${part[0]}/installs/github-consolelabs-deadvein/$newest/${deadvein.disk.last_part(part[1])}"
+        }
+        _ => own.clone(),
+    }
+}
+
+fn others(a: Around, s: deadvein.engine.Setup, t: deadvein.plain.Tone, own: str, path: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let way = from(own)
+    let seen: Vec<str> = [own.clone(), path.clone()]
+    let any = false
+    for d in places(a, s.home, s.real) {
+        if !d.starts_with("/") { continue }
+        let p = "$d/deadvein"
+        let at = std.sys.Fs.resolve(p) catch { std.sys.IoError { .. } => continue }
+        if seen.contains(at) || (way != From.Download && from(at) == way) || !is_ours(at) { continue }
+        seen.push(at.clone())
+        any = true
+        let v = version_at(at)
+        deadvein.kit.say("another copy is at ${deadvein.disk.short(s.home, p)}${if v.is_empty() { "" } else { ", version $v" }}.\n")
+    }
+    if any { deadvein.kit.say("${t.gray("deadvein update only updates the copy you run.")}\n") }
+}
+
+fn upgrade(a: Around, s: deadvein.engine.Setup, t: deadvein.plain.Tone, own: str) -> u8 needs { deadvein.mac.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let way = from(own)
+    let by_hand = command_for(s.home, own, writable(folder(own)))
+    if own.is_empty() { return stuck(t, "can't tell where deadvein is installed.", by_hand) }
+    let words = question(a, s, own)
+    if words.len() == 0 { return stuck(t, "can't find ${if way == From.Mise { "mise" } else { "curl" }}.", by_hand) }
+    deadvein.kit.say("${t.gray("looking for a newer version")}\n")
+    let got = deadvein.tool.run(words, 30)
+    let newest = version_in(got.out)
+    if got.code != 0 || (newest.is_empty() && way != From.Mise) { return stuck(t, "couldn't look up the newest version. are you online?", by_hand) }
+    if !is_newer(newest, deadvein.VERSION) {
+        deadvein.kit.say("you have the newest version, ${deadvein.VERSION}.\n")
+        if way == From.Mise { deadvein.kit.say("${t.gray("mise offers a new version a day after it comes out.")}\n") }
+        others(a, s, t, own, own)
+        return 0
+    }
+    deadvein.kit.say("${t.gray("getting version $newest")}\n")
+    let why = if way == From.Download { download(s, own, newest) } else { managed(a, s, own) }
+    if !why.is_empty() { return stuck(t, why, by_hand) }
+    let path = next_path(s.home, own, newest)
+    if way != From.Nix || deadvein.disk.exists(path) {
+        let now = version_at(path)
+        if now.is_empty() || is_newer(newest, now) { return stuck(t, "it finished, but ${deadvein.disk.short(s.home, path)} isn't version $newest.", by_hand) }
+    }
+    deadvein.kit.say("${t.bold("deadvein $newest is ready.")} ${t.gray(deadvein.disk.short(s.home, path))}\n")
+    others(a, s, t, own, path)
+    0
+}
+
+fn rebuild(a: Around, s: deadvein.engine.Setup, t: deadvein.plain.Tone, own: str, dir: str, force: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    if !force && newest(dir) <= deadvein.disk.changed(own) {
+        deadvein.kit.say("already built from the newest source, version ${deadvein.VERSION}. ${t.gray(deadvein.disk.short(s.home, dir))}\n")
+        return 0
+    }
+    let blood = if a.blood.is_empty() { "${s.home}/.blood/bin/blood" } else { a.blood.clone() }
+    if !deadvein.disk.exists(blood) { return stuck(t, "can't find the Blood compiler at ${deadvein.disk.short(s.home, blood)}.", "") }
+    deadvein.kit.say("${t.gray("building ${deadvein.disk.short(s.home, dir)}")}\n")
+    let name = ".deadvein-new"
+    let made = "$dir/$name"
+    let got = deadvein.tool.run_in(["/bin/bash", "$dir/build.sh", name], dir, 600)
+    if got.code != 0 {
+        let all = "${got.out}\n${got.err}".trim().split("\n")
+        for i in 0..std.num.min(all.len(), 12) { deadvein.kit.say("${t.gray(all[i])}\n") }
+        deadvein.disk.remove(made)
+        return stuck(t, "the build failed.", "")
+    }
+    let v = version_at(made)
+    if v.is_empty() {
+        deadvein.disk.remove(made)
+        return stuck(t, "the new build doesn't start.", "")
+    }
+    std.sys.Fs.rename(made, own) catch { std.sys.IoError { .. } => return stuck(t, "couldn't replace ${deadvein.disk.short(s.home, own)}.", "") }
+    deadvein.kit.say("${t.bold("deadvein $v is ready.")} ${t.gray(deadvein.disk.short(s.home, own))}\n")
+    0
+}
+
+pub fn run(a: Around, s: deadvein.engine.Setup, t: deadvein.plain.Tone, force: bool) -> u8 needs { deadvein.mac.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let own = own_path()
+    let dir = source_of(own)
+    if dir.is_empty() { upgrade(a, s, t, own) } else { rebuild(a, s, t, own, dir, force) }
+}

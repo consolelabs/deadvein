@@ -24,6 +24,7 @@ const HELP: str = "deadvein shows every connection your Mac makes, and cuts the 
 
   deadvein guard            deny without the screen, until ctrl-c
   deadvein open             let everything through again
+  deadvein update           get the newest version
 
 deadvein, guard, capture and open ask for your Mac password. in deadvein,
 space skips it and only watches.
@@ -38,10 +39,11 @@ tcp, udp, in, out or for=2h after it. an app is a name, a path, or *.
   --json            for now, log, guard and history
   --still           no animation
   --demo            made-up traffic, nothing real is read or denied
+  --force           for update: build from source even if nothing changed
   --version
 "
 
-struct Options { words: Vec<str>, json: bool = false, still: bool = false, demo: bool = false, lookup: bool = true, profile: str = "", days: u64 = 7, help: bool = false, version: bool = false, wrong: str = "" }
+struct Options { words: Vec<str>, json: bool = false, still: bool = false, demo: bool = false, lookup: bool = true, profile: str = "", days: u64 = 7, force: bool = false, help: bool = false, version: bool = false, wrong: str = "" }
 
 pub fn parse(all: Vec<str>) -> Options {
     let o = Options { words: [] }
@@ -49,7 +51,7 @@ pub fn parse(all: Vec<str>) -> Options {
     while i < all.len() {
         let x = all[i].clone()
         i += 1
-        if x == "--json" { o.json = true } else if x == "--still" { o.still = true } else if x == "--demo" { o.demo = true } else if x == "--no-lookup" { o.lookup = false } else if x == "--help" || x == "-h" || (x == "help" && o.words.len() == 0) { o.help = true } else if x == "--version" || x == "-v" { o.version = true } else if x == "--profile" || x == "--days" {
+        if x == "--json" { o.json = true } else if x == "--still" { o.still = true } else if x == "--demo" { o.demo = true } else if x == "--no-lookup" { o.lookup = false } else if x == "--force" { o.force = true } else if x == "--help" || x == "-h" || (x == "help" && o.words.len() == 0) { o.help = true } else if x == "--version" || x == "-v" { o.version = true } else if x == "--profile" || x == "--days" {
             if i >= all.len() {
                 o.wrong = "$x needs a value"
                 return o
@@ -61,11 +63,12 @@ pub fn parse(all: Vec<str>) -> Options {
             i += 1
         } else if x.starts_with("--") { o.wrong = "there is no $x" } else { o.words.push(x) }
     }
+    if o.force && (o.words.len() == 0 || o.words[0] != "update") { o.wrong = "--force only goes with update" }
     if o.words.len() == 0 { return o }
     let w = o.words[0].clone()
-    let known: Vec<str> = ["now", "log", "history", "deny", "allow", "rules", "lists", "here", "dns", "capture", "guard", "open"]
+    let known: Vec<str> = ["now", "log", "history", "deny", "allow", "rules", "lists", "here", "dns", "capture", "guard", "open", "update"]
     if !known.contains(w) { o.wrong = "there is no $w" }
-    if o.words.len() > 1 && (w == "now" || w == "log" || w == "history" || w == "guard" || w == "open") { o.wrong = "$w takes no ${o.words[1]}" }
+    if o.words.len() > 1 && (w == "now" || w == "log" || w == "history" || w == "guard" || w == "open" || w == "update") { o.wrong = "$w takes no ${o.words[1]}" }
     o
 }
 
@@ -95,7 +98,7 @@ fn start(o: Options) -> u8 needs { deadvein.names.Cipher, deadvein.dns.Wire, dea
             return 2
         }
         let editor = std.sys.Env.var_non_empty("VISUAL") ?? std.sys.Env.var_non_empty("EDITOR") ?? "vi"
-        deadvein.watch.run(s, deadvein.grid.Theme { colors: ink, ground: .Dark }, o.still, editor)
+        deadvein.watch.run(s, deadvein.grid.Theme { colors: ink, ground: .Dark }, o.still, editor, deadvein.update.around())
         return 0
     }
     let w = o.words[0].clone()
@@ -110,6 +113,7 @@ fn start(o: Options) -> u8 needs { deadvein.names.Cipher, deadvein.dns.Wire, dea
     if w == "dns" { return deadvein.plain.dns(s, t, rest) }
     if w == "capture" { return deadvein.plain.capture(s, t, rest) }
     if w == "open" { return deadvein.plain.lift(s) }
+    if w == "update" { return deadvein.update.run(deadvein.update.around(), s, t, o.force) }
     deadvein.plain.rule(s, t, o.words)
 }
 
